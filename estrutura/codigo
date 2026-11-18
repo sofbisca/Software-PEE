@@ -1,11 +1,11 @@
 {
-  "userId": "U001",
-  "deviceId": "CANA001",
-  "type": "POSSIBLE_FALL",
-  "timestamp": "2026-11-18T10:30:00Z",
+  "userId": "UXXX",
+  "deviceId": "CANAXXX",
+  "type": "POSSIBLE_USER_FALL/POSSIBLE_CANA_FALL/...",
+  "timestamp": "AAAA-MM-DD T HH:MM:SS",
   "location": {
-    "latitude": 40.641,
-    "longitude": -8.653
+    "latitude": XX,
+    "longitude": YY
   },
-  "status": "ACTIVE"
+  "status": "ACTIVE/INACTIVE"
 }
