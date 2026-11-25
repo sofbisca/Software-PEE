@@ -1,0 +1,490 @@
+
+#include <Arduino.h>
+
+// =====================================================
+// SMART CANE - OBSTACLE DETECTION
+// ESP32-S3 WROOM-1 N8R8
+// Dois sensores ultrassonicos A02YYUW
+// =====================================================
+
+// ---------------- PINOS ----------------
+
+// Sensor frontal - UART1
+#define FRONT_RX 17
+#define FRONT_TX 18
+
+// Sensor superior - UART2
+#define TOP_RX 15
+#define TOP_TX 16
+
+// Comunicacao USB/Serial para debug
+#define DEBUG_BAUD 115200
+
+// Comunicacao com os sensores
+#define SENSOR_BAUD 9600
+
+HardwareSerial SensorFront(1);
+HardwareSerial SensorTop(2);
+
+// ---------------- PARAMETROS DO RELATORIO ----------------
+
+// Alcance fisico dos sensores
+const uint16_t MIN_DISTANCE_MM = 200;
+const uint16_t MAX_DISTANCE_MM = 4500;
+
+// Distancias maximas de alerta
+const uint16_t FRONT_ALERT_LIMIT = 2500;
+const uint16_t TOP_ALERT_LIMIT = 1500;
+
+// Periodo de processamento: 100 ms = 10 Hz
+const unsigned long UPDATE_PERIOD_MS = 100;
+
+// Timeout inicial de implementacao.
+// Deve ser validado com os sensores reais.
+const unsigned long SENSOR_TIMEOUT_MS = 1000;
+
+// Numero de amostras utilizadas pelo filtro
+const uint8_t FILTER_SIZE = 3;
+
+// ---------------- ESTADOS DOS SENSORES ----------------
+
+enum SensorStatus {
+  SENSOR_OK,
+  SENSOR_ERROR
+};
+
+enum AlertLevel {
+  ALERT_NONE,
+  ALERT_LOW,
+  ALERT_MEDIUM,
+  ALERT_HIGH,
+  ALERT_CRITICAL
+};
+
+// ---------------- ESTRUTURA DE CADA SENSOR ----------------
+
+struct SensorData {
+
+  uint16_t distanceRaw = 0;
+  uint16_t distanceFiltered = 0;
+
+  uint16_t samples[FILTER_SIZE] = {0};
+  uint8_t sampleIndex = 0;
+  uint8_t sampleCount = 0;
+
+  unsigned long lastValidFrame = 0;
+
+  uint32_t validFrames = 0;
+  uint32_t invalidChecksums = 0;
+  uint32_t invalidDistances = 0;
+
+  SensorStatus status = SENSOR_ERROR;
+  AlertLevel alert = ALERT_NONE;
+
+  bool hasReceivedValidFrame = false;
+};
+
+SensorData frontSensor;
+SensorData topSensor;
+
+// ---------------- PARSER UART ----------------
+
+class A02YYUWParser {
+
+private:
+
+  uint8_t frame[4];
+  uint8_t frameLength = 0;
+
+  SensorData* sensor;
+
+  HardwareSerial* serialPort;
+
+public:
+
+  A02YYUWParser(HardwareSerial* port, SensorData* data) {
+    serialPort = port;
+    sensor = data;
+  }
+
+  void begin() {
+    frameLength = 0;
+  }
+
+  void update() {
+
+    while (serialPort->available() > 0) {
+
+      uint8_t receivedByte = serialPort->read();
+
+      // Esperar pelo cabecalho 0xFF
+      if (frameLength == 0) {
+
+        if (receivedByte == 0xFF) {
+          frame[0] = receivedByte;
+          frameLength = 1;
+        }
+
+        continue;
+      }
+
+      frame[frameLength] = receivedByte;
+      frameLength++;
+
+      if (frameLength == 4) {
+
+        uint8_t checksum =
+          (frame[0] + frame[1] + frame[2]) & 0xFF;
+
+        if (checksum == frame[3]) {
+
+          uint16_t distance =
+            ((uint16_t)frame[1] << 8) | frame[2];
+
+          processDistance(distance);
+
+          frameLength = 0;
+        }
+
+        else {
+
+          sensor->invalidChecksums++;
+
+          // Recuperar sincronizacao se existir outro 0xFF
+          // dentro dos bytes recebidos.
+          int8_t nextHeader = -1;
+
+          for (uint8_t i = 1; i < 4; i++) {
+
+            if (frame[i] == 0xFF) {
+              nextHeader = i;
+              break;
+            }
+          }
+
+          if (nextHeader >= 0) {
+
+            uint8_t remaining = 4 - nextHeader;
+
+            for (uint8_t i = 0; i < remaining; i++) {
+              frame[i] = frame[nextHeader + i];
+            }
+
+            frameLength = remaining;
+          }
+
+          else {
+            frameLength = 0;
+          }
+        }
+      }
+    }
+  }
+
+private:
+
+  void processDistance(uint16_t distance) {
+
+    // Rejeitar distancias fora do alcance fisico
+    if (distance < MIN_DISTANCE_MM ||
+        distance > MAX_DISTANCE_MM) {
+
+      sensor->invalidDistances++;
+      return;
+    }
+
+    sensor->distanceRaw = distance;
+
+    sensor->lastValidFrame = millis();
+
+    sensor->hasReceivedValidFrame = true;
+
+    sensor->validFrames++;
+
+    // Adicionar amostra ao filtro
+    sensor->samples[sensor->sampleIndex] = distance;
+
+    sensor->sampleIndex++;
+
+    if (sensor->sampleIndex >= FILTER_SIZE) {
+      sensor->sampleIndex = 0;
+    }
+
+    if (sensor->sampleCount < FILTER_SIZE) {
+      sensor->sampleCount++;
+    }
+
+    sensor->distanceFiltered = calculateMedian();
+
+    sensor->status = SENSOR_OK;
+  }
+
+  uint16_t calculateMedian() {
+
+    uint16_t values[FILTER_SIZE];
+
+    for (uint8_t i = 0; i < sensor->sampleCount; i++) {
+      values[i] = sensor->samples[i];
+    }
+
+    // Ordenacao simples das amostras
+    for (uint8_t i = 0; i < sensor->sampleCount; i++) {
+
+      for (uint8_t j = i + 1; j < sensor->sampleCount; j++) {
+
+        if (values[j] < values[i]) {
+
+          uint16_t temp = values[i];
+
+          values[i] = values[j];
+
+          values[j] = temp;
+        }
+      }
+    }
+
+    return values[sensor->sampleCount / 2];
+  }
+};
+
+// Criar os dois parsers
+A02YYUWParser frontParser(&SensorFront, &frontSensor);
+A02YYUWParser topParser(&SensorTop, &topSensor);
+
+// ---------------- DETECCAO DE FALHAS ----------------
+
+void monitorSensor(SensorData &sensor) {
+
+  unsigned long currentTime = millis();
+
+  if (!sensor.hasReceivedValidFrame ||
+      currentTime - sensor.lastValidFrame > SENSOR_TIMEOUT_MS) {
+
+    sensor.status = SENSOR_ERROR;
+
+    // Nunca utilizar uma distancia antiga como atual
+    sensor.alert = ALERT_NONE;
+  }
+
+  else {
+    sensor.status = SENSOR_OK;
+  }
+}
+
+// ---------------- CLASSIFICACAO DOS ALERTAS ----------------
+
+AlertLevel calculateAlert(uint16_t distance, bool isFront) {
+
+  if (isFront) {
+
+    if (distance > 2500) {
+      return ALERT_NONE;
+    }
+
+    else if (distance > 1500) {
+      return ALERT_LOW;
+    }
+
+    else if (distance > 800) {
+      return ALERT_MEDIUM;
+    }
+
+    else if (distance > 400) {
+      return ALERT_HIGH;
+    }
+
+    else {
+      return ALERT_CRITICAL;
+    }
+  }
+
+  else {
+
+    if (distance > 1500) {
+      return ALERT_NONE;
+    }
+
+    else if (distance > 1000) {
+      return ALERT_LOW;
+    }
+
+    else if (distance > 600) {
+      return ALERT_MEDIUM;
+    }
+
+    else if (distance > 300) {
+      return ALERT_HIGH;
+    }
+
+    else {
+      return ALERT_CRITICAL;
+    }
+  }
+}
+
+// ---------------- ATUALIZACAO DOS ALERTAS ----------------
+
+void updateObstacleDetection() {
+
+  monitorSensor(frontSensor);
+  monitorSensor(topSensor);
+
+  if (frontSensor.status == SENSOR_OK) {
+
+    frontSensor.alert = calculateAlert(
+      frontSensor.distanceFiltered, true
+    );
+  }
+
+  if (topSensor.status == SENSOR_OK) {
+
+    topSensor.alert = calculateAlert(
+      topSensor.distanceFiltered, false
+    );
+  }
+}
+
+// ---------------- DEBUG / MONITORIZACAO ----------------
+
+const char* getStatusText(SensorStatus status) {
+
+  if (status == SENSOR_OK) {
+    return "OK";
+  }
+
+  return "ERRO";
+}
+
+const char* getAlertText(AlertLevel alert) {
+
+  switch (alert) {
+
+    case ALERT_NONE:
+      return "SEM OBSTACULO";
+
+    case ALERT_LOW:
+      return "ALERTA BAIXO";
+
+    case ALERT_MEDIUM:
+      return "ALERTA MEDIO";
+
+    case ALERT_HIGH:
+      return "ALERTA ELEVADO";
+
+    case ALERT_CRITICAL:
+      return "ALERTA CRITICO";
+  }
+
+  return "DESCONHECIDO";
+}
+
+void printSensorData(
+  const char* name,
+  SensorData &sensor
+) {
+
+  Serial.println("------------------------------");
+
+  Serial.print(name);
+  Serial.println(":");
+
+  Serial.print("Estado: ");
+  Serial.println(getStatusText(sensor.status));
+
+  if (sensor.status == SENSOR_OK) {
+
+    Serial.print("Distancia bruta: ");
+    Serial.print(sensor.distanceRaw);
+    Serial.println(" mm");
+
+    Serial.print("Distancia filtrada: ");
+    Serial.print(sensor.distanceFiltered);
+    Serial.println(" mm");
+
+    Serial.print("Alerta: ");
+    Serial.println(getAlertText(sensor.alert));
+  }
+
+  Serial.print("Frames validas: ");
+  Serial.println(sensor.validFrames);
+
+  Serial.print("Checksums invalidos: ");
+  Serial.println(sensor.invalidChecksums);
+
+  Serial.print("Distancias invalidas: ");
+  Serial.println(sensor.invalidDistances);
+}
+
+void printSystemData() {
+
+  Serial.println("\n========== SMART CANE ==========");
+
+  printSensorData("SENSOR FRONTAL", frontSensor);
+
+  printSensorData("SENSOR SUPERIOR", topSensor);
+
+  Serial.println("================================");
+}
+
+// ---------------- SETUP ----------------
+
+void setup() {
+
+  Serial.begin(DEBUG_BAUD);
+
+  // UART1 - sensor frontal
+  SensorFront.begin(
+    SENSOR_BAUD,
+    SERIAL_8N1,
+    FRONT_RX,
+    FRONT_TX
+  );
+
+  // UART2 - sensor superior
+  SensorTop.begin(
+    SENSOR_BAUD,
+    SERIAL_8N1,
+    TOP_RX,
+    TOP_TX
+  );
+
+  frontParser.begin();
+  topParser.begin();
+
+  Serial.println();
+  Serial.println("SMART CANE - OBSTACLE DETECTION");
+  Serial.println("Inicializacao concluida.");
+
+  Serial.println("Sensor frontal: GPIO17 RX");
+  Serial.println("Sensor superior: GPIO15 RX");
+}
+
+// ---------------- LOOP ----------------
+
+unsigned long lastUpdate = 0;
+unsigned long lastDebug = 0;
+
+void loop() {
+
+  // Ler continuamente as duas UART
+  frontParser.update();
+  topParser.update();
+
+  unsigned long currentTime = millis();
+
+  // Processamento a aproximadamente 10 Hz
+  if (currentTime - lastUpdate >= UPDATE_PERIOD_MS) {
+
+    lastUpdate = currentTime;
+
+    updateObstacleDetection();
+  }
+
+  // Informacao de diagnostico a cada 500 ms
+  if (currentTime - lastDebug >= 500) {
+
+    lastDebug = currentTime;
+
+    printSystemData();
+  }
+}
