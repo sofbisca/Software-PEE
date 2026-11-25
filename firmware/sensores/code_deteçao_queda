@@ -1,0 +1,708 @@
+
+#include <Arduino.h>
+#include <SPI.h>
+#include <math.h>
+#include <Adafruit_BNO08x.h>
+#include <NimBLEDevice.h>
+
+// =================================================
+// 1. IDENTIFICACAO DA CANA
+// =================================================
+
+const char* DEVICE_ID = "cana_001";
+
+// UUIDs provisórios do serviço BLE.
+// Devem ser utilizados também na aplicação.
+
+#define SERVICE_UUID \
+"7a100001-7a10-4a10-8a10-7a1000000001"
+
+#define EVENT_UUID \
+"7a100002-7a10-4a10-8a10-7a1000000002"
+
+// =================================================
+// 2. PINOS ESP32-S3 - SEGUNDO O RELATORIO
+// =================================================
+
+// BNO085 - SPI
+#define BNO_SCK  12
+#define BNO_MOSI 11
+#define BNO_MISO 13
+#define BNO_CS   10
+#define BNO_INT  9
+#define BNO_RST  8
+#define BNO_WAKE 47
+
+// Motores
+#define MOTOR_FRONT 4
+#define MOTOR_TOP   5
+#define MOTOR_LEFT  6
+#define MOTOR_RIGHT 7
+
+// Buzzer
+#define BUZZER 3
+
+// Botao
+#define BUTTON 2
+
+// =================================================
+// 3. SENSOR BNO085
+// =================================================
+
+Adafruit_BNO08x bno(BNO_RST);
+
+sh2_SensorValue_t sensorValue;
+
+float ax = 0, ay = 0, az = 0;
+float gx = 0, gy = 0, gz = 0;
+float lx = 0, ly = 0, lz = 0;
+
+bool temAceleracao = false;
+bool temGravidade = false;
+bool temAceleracaoLinear = false;
+
+// =================================================
+// 4. PARAMETROS DA DETECAO
+// =================================================
+
+const float G = 9.80665;
+
+const float LIMITE_QUEDA_LIVRE = 0.35;
+const float LIMITE_IMPACTO = 1.8;
+
+const float LIMITE_HORIZONTAL = 0.35;
+const float LIMITE_VERTICAL = 0.85;
+
+const float LIMITE_MOVIMENTO = 0.10;
+const float LIMITE_VARIACAO_GRAVIDADE = 0.05;
+
+// Eixo longitudinal da cana:
+// 0 = X, 1 = Y, 2 = Z
+// Inicialmente assume-se que o eixo Z
+// do BNO085 coincide com o eixo da cana.
+
+const int EIXO_CANA = 2;
+
+// =================================================
+// 5. TEMPOS
+// =================================================
+
+const unsigned long TEMPO_QUEDA_LIVRE = 150;
+const unsigned long TEMPO_MAX_IMPACTO = 3000;
+const unsigned long TEMPO_CONFIRMAR = 2000;
+const unsigned long TEMPO_ALERTA = 45000;
+
+// =================================================
+// 6. ESTADOS
+// =================================================
+
+enum Estado {
+
+  NORMAL,
+  QUEDA_LIVRE,
+  ESPERAR_IMPACTO,
+  CONFIRMAR_QUEDA,
+  CANA_CAIDA,
+  ALERTA_UTILIZADOR
+
+};
+
+Estado estado = NORMAL;
+
+// =================================================
+// 7. VARIAVEIS DE TEMPO
+// =================================================
+
+unsigned long inicioQuedaLivre = 0;
+unsigned long inicioImpacto = 0;
+unsigned long inicioConfirmacao = 0;
+unsigned long inicioCanaCaida = 0;
+unsigned long inicioBuzzer = 0;
+
+// =================================================
+// 8. ESTABILIDADE
+// =================================================
+
+float ultimoGX = 0;
+float ultimoGY = 0;
+float ultimoGZ = 0;
+
+bool gravidadeInicializada = false;
+
+bool buzzerLigado = false;
+
+// =================================================
+// 9. COMUNICACAO BLE
+// =================================================
+
+NimBLEServer* bleServer = nullptr;
+
+NimBLECharacteristic* eventCharacteristic = nullptr;
+
+// Fila de eventos pendentes
+const int TAMANHO_FILA = 8;
+
+String filaEventos[TAMANHO_FILA];
+
+int inicioFila = 0;
+int fimFila = 0;
+int numeroEventos = 0;
+
+// =================================================
+// 10. INICIALIZAR REPORTS DO BNO085
+// =================================================
+
+void configurarSensor() {
+
+  bno.enableReport(SH2_ACCELEROMETER, 10000);
+
+  bno.enableReport(SH2_GRAVITY, 10000);
+
+  bno.enableReport(SH2_LINEAR_ACCELERATION, 10000);
+
+}
+
+// =================================================
+// 11. INICIALIZAR BLE
+// =================================================
+
+void iniciarBLE() {
+
+  NimBLEDevice::init("SmartCane_001");
+
+  bleServer = NimBLEDevice::createServer();
+
+  NimBLEService* service =
+    bleServer->createService(SERVICE_UUID);
+
+  eventCharacteristic =
+    service->createCharacteristic(
+      EVENT_UUID,
+      NIMBLE_PROPERTY::READ |
+      NIMBLE_PROPERTY::INDICATE
+    );
+
+  eventCharacteristic->setValue("SmartCane pronta");
+
+  service->start();
+
+  NimBLEAdvertising* advertising =
+    NimBLEDevice::getAdvertising();
+
+  advertising->addServiceUUID(SERVICE_UUID);
+
+  advertising->start();
+
+  Serial.println("BLE iniciado");
+
+}
+
+// =================================================
+// 12. ADICIONAR EVENTO A FILA
+// =================================================
+
+void enviarEvento(const char* evento) {
+
+  String mensagem = "{";
+
+  mensagem += "\"deviceId\":\"";
+  mensagem += DEVICE_ID;
+
+  mensagem += "\",\"event\":\"";
+  mensagem += evento;
+
+  mensagem += "\",\"timestamp_ms\":";
+  mensagem += String(millis());
+
+  mensagem += "}";
+
+  Serial.println(mensagem);
+
+  if (numeroEventos >= TAMANHO_FILA) {
+
+    Serial.println("Fila BLE cheia!");
+
+    return;
+
+  }
+
+  filaEventos[fimFila] = mensagem;
+
+  fimFila = (fimFila + 1) % TAMANHO_FILA;
+
+  numeroEventos++;
+
+}
+
+// =================================================
+// 13. ENVIAR EVENTOS PENDENTES
+// =================================================
+
+void processarFilaBLE() {
+
+  if (numeroEventos == 0) {
+    return;
+  }
+
+  if (bleServer->getConnectedCount() == 0) {
+    return;
+  }
+
+  String mensagem = filaEventos[inicioFila];
+
+  bool enviado = eventCharacteristic->indicate(
+    (uint8_t*)mensagem.c_str(),
+    mensagem.length()
+  );
+
+  if (enviado) {
+
+    inicioFila = (inicioFila + 1) % TAMANHO_FILA;
+
+    numeroEventos--;
+
+  }
+
+}
+
+// =================================================
+// 14. LER DADOS DO BNO085
+// =================================================
+
+void lerSensor() {
+
+  if (bno.wasReset()) {
+
+    configurarSensor();
+
+    Serial.println("BNO085 reiniciado");
+
+  }
+
+  while (bno.getSensorEvent(&sensorValue)) {
+
+    switch (sensorValue.sensorId) {
+
+      case SH2_ACCELEROMETER:
+
+        ax = sensorValue.un.accelerometer.x;
+        ay = sensorValue.un.accelerometer.y;
+        az = sensorValue.un.accelerometer.z;
+
+        temAceleracao = true;
+
+        break;
+
+      case SH2_GRAVITY:
+
+        gx = sensorValue.un.gravity.x;
+        gy = sensorValue.un.gravity.y;
+        gz = sensorValue.un.gravity.z;
+
+        temGravidade = true;
+
+        break;
+
+      case SH2_LINEAR_ACCELERATION:
+
+        lx = sensorValue.un.linearAcceleration.x;
+        ly = sensorValue.un.linearAcceleration.y;
+        lz = sensorValue.un.linearAcceleration.z;
+
+        temAceleracaoLinear = true;
+
+        break;
+
+    }
+
+  }
+
+}
+
+// =================================================
+// 15. MAGNITUDE DA ACELERACAO
+// =================================================
+
+float magnitudeAceleracao() {
+
+  return sqrt(ax * ax + ay * ay + az * az) / G;
+
+}
+
+// =================================================
+// 16. POSICAO HORIZONTAL
+// =================================================
+
+bool estaHorizontal() {
+
+  float mg = sqrt(gx * gx + gy * gy + gz * gz);
+
+  if (mg < 7.0) {
+    return false;
+  }
+
+  float eixo;
+
+  if (EIXO_CANA == 0) eixo = gx;
+  else if (EIXO_CANA == 1) eixo = gy;
+  else eixo = gz;
+
+  return fabs(eixo) / mg < LIMITE_HORIZONTAL;
+
+}
+
+// =================================================
+// 17. POSICAO VERTICAL
+// =================================================
+
+bool estaVertical() {
+
+  float mg = sqrt(gx * gx + gy * gy + gz * gz);
+
+  if (mg < 7.0) {
+    return false;
+  }
+
+  float eixo;
+
+  if (EIXO_CANA == 0) eixo = gx;
+  else if (EIXO_CANA == 1) eixo = gy;
+  else eixo = gz;
+
+  return fabs(eixo) / mg > LIMITE_VERTICAL;
+
+}
+
+// =================================================
+// 18. VERIFICAR IMOBILIDADE
+// =================================================
+
+bool estaImovel() {
+
+  float movimento =
+    sqrt(lx * lx + ly * ly + lz * lz) / G;
+
+  float ngX = gx / G;
+  float ngY = gy / G;
+  float ngZ = gz / G;
+
+  if (!gravidadeInicializada) {
+
+    ultimoGX = ngX;
+    ultimoGY = ngY;
+    ultimoGZ = ngZ;
+
+    gravidadeInicializada = true;
+
+    return false;
+
+  }
+
+  bool orientacaoEstavel =
+
+    fabs(ngX - ultimoGX) < LIMITE_VARIACAO_GRAVIDADE &&
+    fabs(ngY - ultimoGY) < LIMITE_VARIACAO_GRAVIDADE &&
+    fabs(ngZ - ultimoGZ) < LIMITE_VARIACAO_GRAVIDADE;
+
+  ultimoGX = ngX;
+  ultimoGY = ngY;
+  ultimoGZ = ngZ;
+
+  return movimento < LIMITE_MOVIMENTO &&
+         orientacaoEstavel;
+
+}
+
+// =================================================
+// 19. BUZZER INTERMITENTE
+// =================================================
+
+void controlarBuzzer(unsigned long agora) {
+
+  if (agora - inicioBuzzer >= 500) {
+
+    buzzerLigado = !buzzerLigado;
+
+    digitalWrite(BUZZER, buzzerLigado);
+
+    inicioBuzzer = agora;
+
+  }
+
+}
+
+// =================================================
+// 20. REINICIAR SISTEMA
+// =================================================
+
+void reiniciarSistema() {
+
+  estado = NORMAL;
+
+  buzzerLigado = false;
+
+  digitalWrite(BUZZER, LOW);
+
+  gravidadeInicializada = false;
+
+  Serial.println("Sistema reiniciado");
+
+}
+
+// =================================================
+// 21. SETUP
+// =================================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  pinMode(BUZZER, OUTPUT);
+
+  pinMode(MOTOR_FRONT, OUTPUT);
+  pinMode(MOTOR_TOP, OUTPUT);
+  pinMode(MOTOR_LEFT, OUTPUT);
+  pinMode(MOTOR_RIGHT, OUTPUT);
+
+  pinMode(BUTTON, INPUT_PULLUP);
+
+  pinMode(BNO_WAKE, OUTPUT);
+  digitalWrite(BNO_WAKE, HIGH);
+
+  digitalWrite(BUZZER, LOW);
+
+  digitalWrite(MOTOR_FRONT, LOW);
+  digitalWrite(MOTOR_TOP, LOW);
+  digitalWrite(MOTOR_LEFT, LOW);
+  digitalWrite(MOTOR_RIGHT, LOW);
+
+  // Inicializar SPI
+  SPI.begin(
+    BNO_SCK,
+    BNO_MISO,
+    BNO_MOSI,
+    BNO_CS
+  );
+
+  // Inicializar BNO085
+  if (!bno.begin_SPI(BNO_CS, BNO_INT, &SPI)) {
+
+    Serial.println("ERRO: BNO085 nao encontrado!");
+
+    while (true) {
+      delay(1000);
+    }
+
+  }
+
+  configurarSensor();
+
+  // Inicializar BLE
+  iniciarBLE();
+
+  Serial.println("==========================");
+  Serial.println("SMARTCANE INICIADA");
+  Serial.println("Detecao de queda ativa");
+  Serial.println("==========================");
+
+}
+
+// =================================================
+// 22. LOOP PRINCIPAL
+// =================================================
+
+void loop() {
+
+  lerSensor();
+
+  processarFilaBLE();
+
+  if (!temAceleracao ||
+      !temGravidade ||
+      !temAceleracaoLinear) {
+
+    delay(5);
+
+    return;
+
+  }
+
+  unsigned long agora = millis();
+
+  float magnitude = magnitudeAceleracao();
+
+  // ==============================================
+  // ESTADO NORMAL
+  // ==============================================
+
+  switch (estado) {
+
+    case NORMAL:
+
+      digitalWrite(BUZZER, LOW);
+
+      if (magnitude < LIMITE_QUEDA_LIVRE) {
+
+        inicioQuedaLivre = agora;
+
+        estado = QUEDA_LIVRE;
+
+        Serial.println("QUEDA LIVRE");
+
+      }
+
+      break;
+
+    // ============================================
+    // QUEDA LIVRE
+    // ============================================
+
+    case QUEDA_LIVRE:
+
+      if (magnitude >= LIMITE_QUEDA_LIVRE) {
+
+        if (agora - inicioQuedaLivre >=
+            TEMPO_QUEDA_LIVRE) {
+
+          inicioImpacto = agora;
+
+          estado = ESPERAR_IMPACTO;
+
+          Serial.println("QUEDA LIVRE CONFIRMADA");
+
+        }
+        else {
+
+          estado = NORMAL;
+
+        }
+
+      }
+
+      break;
+
+    // ============================================
+    // ESPERAR IMPACTO
+    // ============================================
+
+    case ESPERAR_IMPACTO:
+
+      if (magnitude > LIMITE_IMPACTO) {
+
+        inicioConfirmacao = agora;
+
+        gravidadeInicializada = false;
+
+        estado = CONFIRMAR_QUEDA;
+
+        Serial.println("IMPACTO DETETADO");
+
+      }
+
+      else if (agora - inicioImpacto >
+               TEMPO_MAX_IMPACTO) {
+
+        estado = NORMAL;
+
+        Serial.println("QUEDA CANCELADA");
+
+      }
+
+      break;
+
+    // ============================================
+    // CONFIRMAR QUEDA
+    // ============================================
+
+    case CONFIRMAR_QUEDA:
+
+      if (estaVertical()) {
+
+        estado = NORMAL;
+
+        gravidadeInicializada = false;
+
+        Serial.println("CANA VOLTOU A VERTICAL");
+
+      }
+
+      else if (estaHorizontal() && estaImovel()) {
+
+        if (agora - inicioConfirmacao >=
+            TEMPO_CONFIRMAR) {
+
+          estado = CANA_CAIDA;
+
+          inicioCanaCaida = agora;
+          inicioBuzzer = agora;
+
+          enviarEvento("cane_dropped");
+
+          Serial.println("CANA CAIDA CONFIRMADA");
+
+        }
+
+      }
+
+      else {
+
+        inicioConfirmacao = agora;
+
+        gravidadeInicializada = false;
+
+      }
+
+      break;
+
+    // ============================================
+    // CANA CAIDA
+    // ============================================
+
+    case CANA_CAIDA:
+
+      controlarBuzzer(agora);
+
+      if (estaVertical()) {
+
+        enviarEvento("cane_recovered");
+
+        reiniciarSistema();
+
+      }
+
+      else if (agora - inicioCanaCaida >=
+               TEMPO_ALERTA) {
+
+        estado = ALERTA_UTILIZADOR;
+
+        enviarEvento("possible_user_fall");
+
+        Serial.println("POSSIVEL QUEDA DO UTILIZADOR");
+
+      }
+
+      break;
+
+    // ============================================
+    // ALERTA DE POSSIVEL QUEDA
+    // ============================================
+
+    case ALERTA_UTILIZADOR:
+
+      controlarBuzzer(agora);
+
+      if (estaVertical()) {
+
+        enviarEvento("fall_recovered");
+
+        reiniciarSistema();
+
+      }
+
+      break;
+
+  }
+
+  delay(10);
+
+}
