@@ -1,0 +1,391 @@
+
+#include <Arduino.h>
+#include <math.h>
+
+// =====================================================
+// SMART CANE - COMPASS LOCK
+// Modulo individual de orientacao
+// ESP32-S3 WROOM-1 N8R8
+// =====================================================
+
+// ---------------- PARAMETROS ----------------
+
+// Zona neutra inicial, ajustavel nos testes
+const float DEADBAND_DEGREES = 3.0;
+
+// Erro a partir do qual se considera necessaria
+// uma correcao de intensidade elevada
+const float MAX_CORRECTION_DEGREES = 30.0;
+
+// Intervalo de atualizacao
+const unsigned long UPDATE_PERIOD_MS = 50;
+
+// Precisao minima inicial da IMU.
+// O BNO085 utiliza estados de precisao discretos.
+// Este valor deve ser confirmado na integracao.
+const uint8_t MIN_MAGNETIC_ACCURACY = 2;
+
+// ---------------- ESTADOS ----------------
+
+enum CompassState {
+  COMPASS_DISABLED,
+  COMPASS_ACTIVE,
+  COMPASS_SUSPENDED
+};
+
+enum TurnDirection {
+  TURN_NONE,
+  TURN_LEFT,
+  TURN_RIGHT
+};
+
+// ---------------- RESULTADOS ----------------
+
+struct CompassOutput {
+
+  CompassState state = COMPASS_DISABLED;
+
+  TurnDirection direction = TURN_NONE;
+
+  float referenceHeading = 0.0;
+
+  float currentHeading = 0.0;
+
+  float headingError = 0.0;
+
+  uint8_t intensity = 0;
+
+  bool correctionRequired = false;
+
+  bool magneticAccuracyOK = false;
+};
+
+// ---------------- CLASSE COMPASS LOCK ----------------
+
+class CompassLock {
+
+private:
+
+  CompassOutput output;
+
+  bool enabled = false;
+
+  bool referenceCaptured = false;
+
+  unsigned long lastUpdate = 0;
+
+public:
+
+  // Ativar Compass Lock e guardar direcao inicial
+  void activate(float currentHeading) {
+
+    output.referenceHeading = normalizeHeading(currentHeading);
+
+    referenceCaptured = true;
+
+    enabled = true;
+
+    output.state = COMPASS_ACTIVE;
+
+    output.direction = TURN_NONE;
+
+    output.intensity = 0;
+
+    output.correctionRequired = false;
+  }
+
+  // Desativar Compass Lock
+  void deactivate() {
+
+    enabled = false;
+
+    referenceCaptured = false;
+
+    output.state = COMPASS_DISABLED;
+
+    output.direction = TURN_NONE;
+
+    output.intensity = 0;
+
+    output.correctionRequired = false;
+  }
+
+  // Processar nova leitura da IMU
+  void update(
+    float currentHeading,
+    uint8_t magneticAccuracy
+  ) {
+
+    unsigned long now = millis();
+
+    if (now - lastUpdate < UPDATE_PERIOD_MS) {
+      return;
+    }
+
+    lastUpdate = now;
+
+    if (!enabled || !referenceCaptured) {
+      return;
+    }
+
+    output.currentHeading = normalizeHeading(currentHeading);
+
+    // Verificar qualidade da orientacao
+    output.magneticAccuracyOK =
+      (magneticAccuracy >= MIN_MAGNETIC_ACCURACY);
+
+    // Suspender se a precisao for insuficiente
+    if (!output.magneticAccuracyOK) {
+
+      output.state = COMPASS_SUSPENDED;
+
+      output.direction = TURN_NONE;
+
+      output.intensity = 0;
+
+      output.correctionRequired = false;
+
+      return;
+    }
+
+    // Retomar funcionamento se a precisao melhorar
+    output.state = COMPASS_ACTIVE;
+
+    // Calcular diferenca angular
+    output.headingError = calculateAngularError(
+      output.referenceHeading,
+      output.currentHeading
+    );
+
+    // Determinar se e necessaria uma correcao
+    calculateCorrection();
+  }
+
+  // Obter resultados para outros modulos
+  CompassOutput getOutput() {
+    return output;
+  }
+
+  bool isActive() {
+    return output.state == COMPASS_ACTIVE;
+  }
+
+private:
+
+  // Normalizar angulo para 0 - 360 graus
+  float normalizeHeading(float heading) {
+
+    while (heading < 0.0) {
+      heading += 360.0;
+    }
+
+    while (heading >= 360.0) {
+      heading -= 360.0;
+    }
+
+    return heading;
+  }
+
+  // Calcular menor diferenca angular
+  float calculateAngularError(
+    float reference,
+    float current
+  ) {
+
+    float error = reference - current;
+
+    while (error > 180.0) {
+      error -= 360.0;
+    }
+
+    while (error < -180.0) {
+      error += 360.0;
+    }
+
+    return error;
+  }
+
+  // Determinar direcao e intensidade
+  void calculateCorrection() {
+
+    float error = output.headingError;
+
+    output.direction = TURN_NONE;
+
+    output.intensity = 0;
+
+    output.correctionRequired = false;
+
+    // Dentro da zona neutra
+    if (fabs(error) <= DEADBAND_DEGREES) {
+      return;
+    }
+
+    output.correctionRequired = true;
+
+    // Erro positivo: virar a esquerda
+    if (error > 0) {
+      output.direction = TURN_LEFT;
+    }
+
+    // Erro negativo: virar a direita
+    else {
+      output.direction = TURN_RIGHT;
+    }
+
+    // Intensidade proporcional ao erro
+    float absoluteError = fabs(error);
+
+    float intensityFactor =
+      absoluteError / MAX_CORRECTION_DEGREES;
+
+    if (intensityFactor > 1.0) {
+      intensityFactor = 1.0;
+    }
+
+    // Escala de intensidade de 0 a 100
+    output.intensity =
+      (uint8_t)(intensityFactor * 100.0);
+  }
+};
+
+// ---------------- INSTANCIA ----------------
+
+CompassLock compass;
+
+// ---------------- SIMULACAO ----------------
+
+// Valores temporarios para testar sem BNO085
+float simulatedHeading = 90.0;
+
+uint8_t simulatedAccuracy = 3;
+
+bool simulationActive = true;
+
+// ---------------- DEBUG ----------------
+
+const char* getCompassState(CompassState state) {
+
+  switch (state) {
+
+    case COMPASS_DISABLED:
+      return "DESATIVADO";
+
+    case COMPASS_ACTIVE:
+      return "ATIVO";
+
+    case COMPASS_SUSPENDED:
+      return "SUSPENSO";
+  }
+
+  return "DESCONHECIDO";
+}
+
+const char* getTurnDirection(TurnDirection direction) {
+
+  switch (direction) {
+
+    case TURN_NONE:
+      return "SEM CORRECAO";
+
+    case TURN_LEFT:
+      return "ESQUERDA";
+
+    case TURN_RIGHT:
+      return "DIREITA";
+  }
+
+  return "DESCONHECIDO";
+}
+
+void printCompassData() {
+
+  CompassOutput data = compass.getOutput();
+
+  Serial.println("\n======= COMPASS LOCK =======");
+
+  Serial.print("Estado: ");
+  Serial.println(getCompassState(data.state));
+
+  Serial.print("Referencia: ");
+  Serial.print(data.referenceHeading);
+  Serial.println(" graus");
+
+  Serial.print("Orientacao atual: ");
+  Serial.print(data.currentHeading);
+  Serial.println(" graus");
+
+  Serial.print("Erro angular: ");
+  Serial.print(data.headingError);
+  Serial.println(" graus");
+
+  Serial.print("Direcao de correcao: ");
+  Serial.println(getTurnDirection(data.direction));
+
+  Serial.print("Intensidade: ");
+  Serial.print(data.intensity);
+  Serial.println("%");
+
+  Serial.print("Precisao magnetica: ");
+  Serial.println(data.magneticAccuracyOK ? "BOA" : "INSUFICIENTE");
+
+  Serial.println("============================");
+}
+
+// ---------------- SETUP ----------------
+
+void setup() {
+
+  Serial.begin(115200);
+
+  delay(1000);
+
+  Serial.println("SMART CANE - COMPASS LOCK");
+
+  // Ativar com direcao inicial de 90 graus
+  compass.activate(simulatedHeading);
+
+  Serial.println("Compass Lock ativado.");
+  Serial.println("Direcao de referencia: 90 graus.");
+}
+
+// ---------------- LOOP ----------------
+
+unsigned long lastSimulation = 0;
+unsigned long lastPrint = 0;
+
+void loop() {
+
+  unsigned long now = millis();
+
+  // Simulacao de movimento
+  if (simulationActive &&
+      now - lastSimulation >= 1000) {
+
+    lastSimulation = now;
+
+    // Simular desvio gradual
+    simulatedHeading += 5.0;
+
+    if (simulatedHeading >= 360.0) {
+      simulatedHeading -= 360.0;
+    }
+
+    // Precisao simulada
+    simulatedAccuracy = 3;
+  }
+
+  // Atualizar Compass Lock
+  compass.update(
+    simulatedHeading,
+    simulatedAccuracy
+  );
+
+  // Mostrar resultados
+  if (now - lastPrint >= 500) {
+
+    lastPrint = now;
+
+    printCompassData();
+  }
+}
