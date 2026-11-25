@@ -1,0 +1,531 @@
+
+#include <Arduino.h>
+
+// =====================================================
+// CONFIGURACAO DOS MOTORES
+// =====================================================
+
+#define MOTOR_FRONT  4
+#define MOTOR_TOP    5
+#define MOTOR_LEFT   6
+#define MOTOR_RIGHT  7
+
+#define PWM_FREQUENCY 20000
+#define PWM_RESOLUTION 8
+
+// Limite inicial de PWM.
+// Deve ser ajustado de acordo com a tensao nominal
+// dos motores e validado na montagem real.
+#define MAX_DUTY 180
+
+// Intensidade reduzida para Compass Lock
+// quando existem obstaculos.
+#define COMPASS_REDUCED_FACTOR 0.25f
+
+// Duracao maxima de cada pulso.
+#define PULSE_DURATION 100
+
+// Intervalos de alternancia entre frontal e superior.
+#define INTERLEAVE_TIME 100
+
+// =====================================================
+// TIPOS DE DADOS
+// =====================================================
+
+enum HapticAlertLevel {
+  HAPTIC_NONE,
+  HAPTIC_LOW,
+  HAPTIC_MEDIUM,
+  HAPTIC_HIGH,
+  HAPTIC_CRITICAL
+};
+
+enum HapticDirection {
+  HAPTIC_NO_TURN,
+  HAPTIC_TURN_LEFT,
+  HAPTIC_TURN_RIGHT
+};
+
+enum HapticSystemMessage {
+  HAPTIC_MSG_NONE,
+  HAPTIC_MSG_LINK_LOST,
+  HAPTIC_MSG_LOW_BATTERY,
+  HAPTIC_MSG_SENSOR_ERROR,
+  HAPTIC_MSG_SOS
+};
+
+// =====================================================
+// CLASSE HAPTIC MANAGER
+// =====================================================
+
+class HapticManager {
+
+private:
+
+  // Estados recebidos dos outros modulos
+  HapticAlertLevel frontAlert;
+  HapticAlertLevel topAlert;
+
+  HapticDirection compassDirection;
+  uint8_t compassIntensity;
+
+  HapticSystemMessage systemMessage;
+
+  // Temporizacao
+  unsigned long lastInterleave;
+  unsigned long messageStartTime;
+
+  bool interleaveFront;
+  bool messageActive;
+
+  // Estado dos motores
+  uint8_t motorDuty[4];
+
+  // ---------------------------------------------------
+  // Converte intensidade percentual para PWM
+  // ---------------------------------------------------
+
+  uint8_t calculateDuty(uint8_t intensity) {
+
+    if (intensity > 100) {
+      intensity = 100;
+    }
+
+    return (uint8_t)((intensity * MAX_DUTY) / 100);
+  }
+
+  // ---------------------------------------------------
+  // Controla um motor
+  // ---------------------------------------------------
+
+  void setMotor(uint8_t pin, uint8_t intensity) {
+
+    uint8_t duty = calculateDuty(intensity);
+
+    ledcWrite(pin, duty);
+  }
+
+  // ---------------------------------------------------
+  // Desliga os quatro motores
+  // ---------------------------------------------------
+
+  void stopAllMotors() {
+
+    ledcWrite(MOTOR_FRONT, 0);
+    ledcWrite(MOTOR_TOP, 0);
+    ledcWrite(MOTOR_LEFT, 0);
+    ledcWrite(MOTOR_RIGHT, 0);
+  }
+
+  // ---------------------------------------------------
+  // Frequencia dos pulsos de obstaculos
+  // ---------------------------------------------------
+
+  unsigned long getPulsePeriod(HapticAlertLevel level) {
+
+    switch (level) {
+
+      case HAPTIC_LOW:
+        return 1000;  // 1 pulso/s
+
+      case HAPTIC_MEDIUM:
+        return 400;   // 2.5 pulsos/s
+
+      case HAPTIC_HIGH:
+        return 200;   // 5 pulsos/s
+
+      case HAPTIC_CRITICAL:
+        return 0;     // Vibracao continua
+
+      default:
+        return 0;
+    }
+  }
+
+  // ---------------------------------------------------
+  // Verifica se o motor deve vibrar
+  // ---------------------------------------------------
+
+  bool isObstaclePulseActive(
+    HapticAlertLevel level,
+    unsigned long currentTime
+  ) {
+
+    if (level == HAPTIC_NONE) {
+      return false;
+    }
+
+    if (level == HAPTIC_CRITICAL) {
+      return true;
+    }
+
+    unsigned long period = getPulsePeriod(level);
+
+    if (period == 0) {
+      return false;
+    }
+
+    unsigned long phase = currentTime % period;
+
+    return phase < PULSE_DURATION;
+  }
+
+  // ---------------------------------------------------
+  // Intensidade dos alertas de obstaculos
+  // ---------------------------------------------------
+
+  uint8_t getObstacleIntensity(HapticAlertLevel level) {
+
+    switch (level) {
+
+      case HAPTIC_LOW:
+        return 45;
+
+      case HAPTIC_MEDIUM:
+        return 60;
+
+      case HAPTIC_HIGH:
+        return 80;
+
+      case HAPTIC_CRITICAL:
+        return 100;
+
+      default:
+        return 0;
+    }
+  }
+
+  // ---------------------------------------------------
+  // Controla os motores de obstaculos
+  // ---------------------------------------------------
+
+  void updateObstacleMotors(unsigned long currentTime) {
+
+    bool frontActive = frontAlert != HAPTIC_NONE;
+    bool topActive = topAlert != HAPTIC_NONE;
+
+    bool frontPulse = isObstaclePulseActive(
+      frontAlert, currentTime
+    );
+
+    bool topPulse = isObstaclePulseActive(
+      topAlert, currentTime
+    );
+
+    // Se ambos os obstaculos estiverem ativos,
+    // alternar os motores em intervalos de 100 ms.
+
+    if (frontActive && topActive) {
+
+      if (currentTime - lastInterleave >= INTERLEAVE_TIME) {
+
+        lastInterleave = currentTime;
+        interleaveFront = !interleaveFront;
+      }
+
+      if (interleaveFront) {
+
+        setMotor(
+          MOTOR_FRONT,
+          frontPulse ? getObstacleIntensity(frontAlert) : 0
+        );
+
+        setMotor(MOTOR_TOP, 0);
+      }
+
+      else {
+
+        setMotor(MOTOR_FRONT, 0);
+
+        setMotor(
+          MOTOR_TOP,
+          topPulse ? getObstacleIntensity(topAlert) : 0
+        );
+      }
+    }
+
+    // Apenas obstaculo frontal
+
+    else if (frontActive) {
+
+      setMotor(
+        MOTOR_FRONT,
+        frontPulse ? getObstacleIntensity(frontAlert) : 0
+      );
+
+      setMotor(MOTOR_TOP, 0);
+    }
+
+    // Apenas obstaculo superior
+
+    else if (topActive) {
+
+      setMotor(MOTOR_FRONT, 0);
+
+      setMotor(
+        MOTOR_TOP,
+        topPulse ? getObstacleIntensity(topAlert) : 0
+      );
+    }
+
+    else {
+
+      setMotor(MOTOR_FRONT, 0);
+      setMotor(MOTOR_TOP, 0);
+    }
+  }
+
+  // ---------------------------------------------------
+  // Controla Compass Lock
+  // ---------------------------------------------------
+
+  void updateCompassMotors(bool obstaclePresent) {
+
+    uint8_t intensity = compassIntensity;
+
+    // Reduzir intensidade quando existe obstaculo.
+    if (obstaclePresent) {
+
+      intensity = (uint8_t)(
+        intensity * COMPASS_REDUCED_FACTOR
+      );
+    }
+
+    if (compassDirection == HAPTIC_TURN_LEFT) {
+
+      setMotor(MOTOR_LEFT, intensity);
+      setMotor(MOTOR_RIGHT, 0);
+    }
+
+    else if (compassDirection == HAPTIC_TURN_RIGHT) {
+
+      setMotor(MOTOR_LEFT, 0);
+      setMotor(MOTOR_RIGHT, intensity);
+    }
+
+    else {
+
+      setMotor(MOTOR_LEFT, 0);
+      setMotor(MOTOR_RIGHT, 0);
+    }
+  }
+
+  // ---------------------------------------------------
+  // Padroes de mensagens do sistema
+  // ---------------------------------------------------
+
+  void updateSystemMessage(unsigned long currentTime) {
+
+    unsigned long elapsed = currentTime - messageStartTime;
+
+    bool pulse = false;
+
+    switch (systemMessage) {
+
+      case HAPTIC_MSG_LINK_LOST:
+
+        // Dois pulsos curtos repetidos
+        pulse = (elapsed % 1200 < 150) ||
+                (elapsed % 1200 >= 300 &&
+                 elapsed % 1200 < 450);
+
+        break;
+
+      case HAPTIC_MSG_LOW_BATTERY:
+
+        // Um pulso longo repetido
+        pulse = (elapsed % 2000 < 500);
+
+        break;
+
+      case HAPTIC_MSG_SENSOR_ERROR:
+
+        // Tres pulsos curtos
+        pulse = (elapsed % 1500 < 120) ||
+                (elapsed % 1500 >= 250 &&
+                 elapsed % 1500 < 370) ||
+                (elapsed % 1500 >= 500 &&
+                 elapsed % 1500 < 620);
+
+        break;
+
+      case HAPTIC_MSG_SOS:
+
+        // Pulsacao rapida durante o SOS
+        pulse = (elapsed % 300 < 150);
+
+        break;
+
+      default:
+        pulse = false;
+        break;
+    }
+
+    uint8_t intensity = pulse ? 75 : 0;
+
+    // Mensagens do sistema utilizam os quatro motores.
+    setMotor(MOTOR_FRONT, intensity);
+    setMotor(MOTOR_TOP, intensity);
+    setMotor(MOTOR_LEFT, intensity);
+    setMotor(MOTOR_RIGHT, intensity);
+  }
+
+public:
+
+  // ===================================================
+  // INICIALIZACAO
+  // ===================================================
+
+  void begin() {
+
+    ledcAttach(MOTOR_FRONT, PWM_FREQUENCY, PWM_RESOLUTION);
+    ledcAttach(MOTOR_TOP, PWM_FREQUENCY, PWM_RESOLUTION);
+    ledcAttach(MOTOR_LEFT, PWM_FREQUENCY, PWM_RESOLUTION);
+    ledcAttach(MOTOR_RIGHT, PWM_FREQUENCY, PWM_RESOLUTION);
+
+    stopAllMotors();
+
+    frontAlert = HAPTIC_NONE;
+    topAlert = HAPTIC_NONE;
+
+    compassDirection = HAPTIC_NO_TURN;
+    compassIntensity = 0;
+
+    systemMessage = HAPTIC_MSG_NONE;
+
+    lastInterleave = millis();
+    messageStartTime = millis();
+
+    interleaveFront = true;
+    messageActive = false;
+  }
+
+  // ===================================================
+  // RECEBER DADOS DOS OUTROS MODULOS
+  // ===================================================
+
+  void setObstacleAlerts(
+    HapticAlertLevel front,
+    HapticAlertLevel top
+  ) {
+
+    frontAlert = front;
+    topAlert = top;
+  }
+
+  void setCompass(
+    HapticDirection direction,
+    uint8_t intensity
+  ) {
+
+    compassDirection = direction;
+    compassIntensity = intensity;
+
+    if (compassIntensity > 100) {
+      compassIntensity = 100;
+    }
+  }
+
+  void setSystemMessage(HapticSystemMessage message) {
+
+    if (message != systemMessage) {
+
+      systemMessage = message;
+      messageStartTime = millis();
+    }
+  }
+
+  // ===================================================
+  // CICLO PRINCIPAL DO MODULO
+  // ===================================================
+
+  void update() {
+
+    unsigned long currentTime = millis();
+
+    bool obstaclePresent =
+      (frontAlert != HAPTIC_NONE) ||
+      (topAlert != HAPTIC_NONE);
+
+    // PRIORIDADE 1: OBSTACULOS
+    // Os obstaculos têm sempre prioridade.
+
+    if (obstaclePresent) {
+
+      updateObstacleMotors(currentTime);
+
+      // Compass Lock continua ativo, mas com
+      // intensidade reduzida.
+      updateCompassMotors(true);
+
+      return;
+    }
+
+    // PRIORIDADE 2: MENSAGENS DO SISTEMA
+
+    if (systemMessage != HAPTIC_MSG_NONE) {
+
+      updateSystemMessage(currentTime);
+
+      return;
+    }
+
+    // PRIORIDADE 3: COMPASS LOCK
+
+    updateCompassMotors(false);
+
+    setMotor(MOTOR_FRONT, 0);
+    setMotor(MOTOR_TOP, 0);
+  }
+
+  // ===================================================
+  // PARAR TODOS OS MOTORES
+  // ===================================================
+
+  void stop() {
+
+    stopAllMotors();
+
+    frontAlert = HAPTIC_NONE;
+    topAlert = HAPTIC_NONE;
+
+    compassDirection = HAPTIC_NO_TURN;
+    compassIntensity = 0;
+
+    systemMessage = HAPTIC_MSG_NONE;
+  }
+};
+
+// =====================================================
+// OBJETO GLOBAL
+// =====================================================
+
+HapticManager haptic;
+
+// =====================================================
+// SETUP
+// =====================================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  haptic.begin();
+
+  Serial.println("HapticManager iniciado.");
+}
+
+// =====================================================
+// LOOP
+// =====================================================
+
+void loop() {
+
+  // Atualiza continuamente os motores.
+  haptic.update();
+
+  // Os valores dos alertas serao recebidos
+  // dos modulos ObstacleDetection e CompassLock
+  // durante a integracao final.
+
+}
