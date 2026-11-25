@@ -1,0 +1,430 @@
+
+#include <Arduino.h>
+
+// =====================================================
+// CONFIGURACAO DOS PINOS
+// =====================================================
+
+#define BATTERY_PIN 1
+#define CHARGING_PIN 38
+
+// Divisor resistivo da bateria:
+// 100k + 100k -> tensao ADC = VBAT / 2
+
+#define BATTERY_DIVIDER_RATIO 2.0f
+
+// =====================================================
+// PARAMETROS DE MONITORIZACAO
+// =====================================================
+
+// Periodo de atualizacao
+#define POWER_UPDATE_INTERVAL 1000
+
+// Numero de leituras para calcular a media
+#define BATTERY_SAMPLES 10
+
+// Tensoes da bateria
+#define BATTERY_FULL_VOLTAGE 4.20f
+
+// Aviso de bateria fraca.
+// Valor inicial de implementacao, a validar.
+#define BATTERY_LOW_VOLTAGE 3.30f
+
+// Nivel critico.
+// Valor inicial de implementacao, a validar.
+#define BATTERY_CRITICAL_VOLTAGE 3.10f
+
+// Tensao de desligamento definida no relatorio
+#define BATTERY_SHUTDOWN_VOLTAGE 3.00f
+
+// Tempo para confirmar a deteccao de carregamento
+#define CHARGING_DEBOUNCE_TIME 500
+
+// =====================================================
+// ESTADOS DA ALIMENTACAO
+// =====================================================
+
+enum PowerState {
+
+  POWER_NORMAL,
+  POWER_LOW_BATTERY,
+  POWER_CRITICAL_BATTERY,
+  POWER_CHARGING,
+  POWER_SHUTDOWN_REQUIRED
+};
+
+// =====================================================
+// CLASSE POWER MANAGER
+// =====================================================
+
+class PowerManager {
+
+private:
+
+  float batteryVoltage;
+  uint8_t batteryPercentage;
+
+  PowerState powerState;
+
+  bool chargingDetected;
+  bool shutdownRequested;
+
+  unsigned long lastUpdate;
+  unsigned long chargingChangeTime;
+
+  bool previousChargingReading;
+
+  // ===================================================
+  // MEDIR TENSAO DA BATERIA
+  // ===================================================
+
+  float readBatteryVoltage() {
+
+    uint32_t totalMilliVolts = 0;
+
+    for (int i = 0; i < BATTERY_SAMPLES; i++) {
+
+      uint32_t adcMilliVolts =
+        analogReadMilliVolts(BATTERY_PIN);
+
+      totalMilliVolts += adcMilliVolts;
+
+      delay(2);
+    }
+
+    float averageMilliVolts =
+      (float)totalMilliVolts / BATTERY_SAMPLES;
+
+    // Converter a tensao ADC para a tensao real
+    // da bateria atraves do divisor resistivo.
+
+    float voltage =
+      (averageMilliVolts / 1000.0f) *
+      BATTERY_DIVIDER_RATIO;
+
+    return voltage;
+  }
+
+  // ===================================================
+  // CALCULAR PERCENTAGEM APROXIMADA DA BATERIA
+  // ===================================================
+
+  uint8_t calculateBatteryPercentage(float voltage) {
+
+    // Valores aproximados para uma celula Li-ion.
+    // A percentagem real depende da carga e da bateria.
+
+    if (voltage >= 4.20f) return 100;
+    if (voltage <= 3.00f) return 0;
+
+    if (voltage >= 4.10f) {
+      return 90 + (voltage - 4.10f) * 100;
+    }
+
+    if (voltage >= 3.90f) {
+      return 75 + (voltage - 3.90f) * 75;
+    }
+
+    if (voltage >= 3.70f) {
+      return 50 + (voltage - 3.70f) * 125;
+    }
+
+    if (voltage >= 3.50f) {
+      return 25 + (voltage - 3.50f) * 125;
+    }
+
+    if (voltage >= 3.30f) {
+      return 10 + (voltage - 3.30f) * 75;
+    }
+
+    return (uint8_t)(
+      (voltage - 3.00f) * 33.3f
+    );
+  }
+
+  // ===================================================
+  // DETETAR PRESENCA DO CARREGADOR
+  // ===================================================
+
+  bool readChargingInput() {
+
+    // O divisor 100k/200k reduz os 5V
+    // para aproximadamente 3.33V.
+
+    return digitalRead(CHARGING_PIN) == HIGH;
+  }
+
+  // ===================================================
+  // ATUALIZAR DETECAO DE CARREGAMENTO
+  // ===================================================
+
+  void updateChargingDetection() {
+
+    bool currentReading = readChargingInput();
+
+    if (currentReading != previousChargingReading) {
+
+      previousChargingReading = currentReading;
+
+      chargingChangeTime = millis();
+    }
+
+    // Apenas aceitar a mudanca depois de 500 ms
+    // para evitar falsas deteccoes.
+
+    if (millis() - chargingChangeTime >=
+        CHARGING_DEBOUNCE_TIME) {
+
+      chargingDetected = currentReading;
+    }
+  }
+
+  // ===================================================
+  // ATUALIZAR ESTADO DA ALIMENTACAO
+  // ===================================================
+
+  void updatePowerState() {
+
+    // O carregamento tem prioridade sobre
+    // os restantes estados.
+
+    if (chargingDetected) {
+
+      powerState = POWER_CHARGING;
+      shutdownRequested = false;
+
+      return;
+    }
+
+    // Desligamento controlado aos 3.0 V.
+
+    if (batteryVoltage <= BATTERY_SHUTDOWN_VOLTAGE) {
+
+      powerState = POWER_SHUTDOWN_REQUIRED;
+      shutdownRequested = true;
+
+      return;
+    }
+
+    // Bateria critica.
+
+    if (batteryVoltage <= BATTERY_CRITICAL_VOLTAGE) {
+
+      powerState = POWER_CRITICAL_BATTERY;
+      return;
+    }
+
+    // Bateria fraca.
+
+    if (batteryVoltage <= BATTERY_LOW_VOLTAGE) {
+
+      powerState = POWER_LOW_BATTERY;
+      return;
+    }
+
+    // Funcionamento normal.
+
+    powerState = POWER_NORMAL;
+    shutdownRequested = false;
+  }
+
+public:
+
+  // ===================================================
+  // INICIALIZACAO
+  // ===================================================
+
+  void begin() {
+
+    pinMode(CHARGING_PIN, INPUT);
+
+    analogReadResolution(12);
+
+    analogSetPinAttenuation(
+      BATTERY_PIN,
+      ADC_11db
+    );
+
+    batteryVoltage = 0;
+    batteryPercentage = 0;
+
+    powerState = POWER_NORMAL;
+
+    chargingDetected = false;
+    shutdownRequested = false;
+
+    previousChargingReading = readChargingInput();
+
+    chargingChangeTime = millis();
+    lastUpdate = 0;
+
+    Serial.println("PowerManager iniciado.");
+  }
+
+  // ===================================================
+  // ATUALIZACAO PRINCIPAL
+  // ===================================================
+
+  void update() {
+
+    unsigned long currentTime = millis();
+
+    if (currentTime - lastUpdate <
+        POWER_UPDATE_INTERVAL) {
+
+      return;
+    }
+
+    lastUpdate = currentTime;
+
+    // Atualizar detecao de carregamento
+    updateChargingDetection();
+
+    // Medir bateria
+    batteryVoltage = readBatteryVoltage();
+
+    // Calcular percentagem aproximada
+    batteryPercentage =
+      calculateBatteryPercentage(batteryVoltage);
+
+    // Atualizar estado
+    updatePowerState();
+  }
+
+  // ===================================================
+  // CONSULTAR INFORMACAO DA BATERIA
+  // ===================================================
+
+  float getBatteryVoltage() {
+
+    return batteryVoltage;
+  }
+
+  uint8_t getBatteryPercentage() {
+
+    return batteryPercentage;
+  }
+
+  PowerState getPowerState() {
+
+    return powerState;
+  }
+
+  // ===================================================
+  // CONSULTAR ESTADO DE CARREGAMENTO
+  // ===================================================
+
+  bool isCharging() {
+
+    return chargingDetected;
+  }
+
+  // ===================================================
+  // CONSULTAR AVISOS
+  // ===================================================
+
+  bool isBatteryLow() {
+
+    return (
+      powerState == POWER_LOW_BATTERY ||
+      powerState == POWER_CRITICAL_BATTERY
+    );
+  }
+
+  bool isBatteryCritical() {
+
+    return powerState == POWER_CRITICAL_BATTERY;
+  }
+
+  bool mustShutdown() {
+
+    return shutdownRequested;
+  }
+
+  // ===================================================
+  // MOSTRAR INFORMACAO NO MONITOR SERIAL
+  // ===================================================
+
+  void printStatus() {
+
+    Serial.println();
+    Serial.println("===== POWER MANAGER =====");
+
+    Serial.print("Tensao da bateria: ");
+    Serial.print(batteryVoltage, 2);
+    Serial.println(" V");
+
+    Serial.print("Bateria: ");
+    Serial.print(batteryPercentage);
+    Serial.println(" %");
+
+    Serial.print("Carregamento: ");
+    Serial.println(
+      chargingDetected ? "ATIVO" : "INATIVO"
+    );
+
+    Serial.print("Estado: ");
+
+    switch (powerState) {
+
+      case POWER_NORMAL:
+        Serial.println("NORMAL");
+        break;
+
+      case POWER_LOW_BATTERY:
+        Serial.println("BATERIA FRACA");
+        break;
+
+      case POWER_CRITICAL_BATTERY:
+        Serial.println("BATERIA CRITICA");
+        break;
+
+      case POWER_CHARGING:
+        Serial.println("A CARREGAR");
+        break;
+
+      case POWER_SHUTDOWN_REQUIRED:
+        Serial.println("DESLIGAMENTO NECESSARIO");
+        break;
+    }
+
+    Serial.println("=========================");
+  }
+};
+
+// =====================================================
+// OBJETO GLOBAL
+// =====================================================
+
+PowerManager powerManager;
+
+// =====================================================
+// SETUP
+// =====================================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  powerManager.begin();
+
+}
+
+// =====================================================
+// LOOP
+// =====================================================
+
+void loop() {
+
+  powerManager.update();
+
+  static unsigned long lastPrint = 0;
+
+  if (millis() - lastPrint >= 2000) {
+
+    lastPrint = millis();
+
+    powerManager.printStatus();
+  }
+
+}
