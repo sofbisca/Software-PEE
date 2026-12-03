@@ -1,1 +1,652 @@
 
+#include <Arduino.h>
+
+// =====================================================
+// PINOS
+// =====================================================
+
+#define BUTTON_PIN 2
+
+// =====================================================
+// TEMPOS (valores de implementação)
+// =====================================================
+
+const unsigned long DEBOUNCE_TIME = 40;
+const unsigned long DOUBLE_PRESS_TIME = 350;
+const unsigned long COMPASS_PRESS_TIME = 1000;
+const unsigned long SOS_PRESS_TIME = 3000;
+const unsigned long SOS_COUNTDOWN_TIME = 5000;
+
+// =====================================================
+// ESTADOS DA CANA
+// =====================================================
+
+enum CaneState {
+  STATE_ACTIVE,
+  STATE_COMPASS_LOCK,
+  STATE_SUSPENDED,
+  STATE_CHARGING,
+  STATE_SOS_COUNTDOWN,
+  STATE_SHUTDOWN
+};
+
+// =====================================================
+// INTERFACE COM OS RESTANTES MODULOS
+// =====================================================
+
+struct StateManagerOutputs {
+
+  void (*requestBatteryLevel)() = nullptr;
+  void (*requestEnvironmentDescription)() = nullptr;
+  void (*toggleCompassLock)() = nullptr;
+
+  void (*sendSOS)() = nullptr;
+
+  void (*startSOSCountdown)(uint8_t seconds) = nullptr;
+  void (*cancelSOSCountdown)() = nullptr;
+
+  void (*stopFallBeacon)() = nullptr;
+
+  void (*stateChanged)(CaneState state) = nullptr;
+};
+
+// =====================================================
+// CLASSE STATEMANAGER
+// =====================================================
+
+class StateManager {
+
+private:
+
+  StateManagerOutputs outputs;
+
+  CaneState currentState = STATE_ACTIVE;
+
+  // Estado do botão
+  bool lastRawButtonState = HIGH;
+  bool stableButtonState = HIGH;
+
+  unsigned long lastDebounceTime = 0;
+  unsigned long buttonPressTime = 0;
+
+  bool buttonPressed = false;
+
+  // Deteção de pressão dupla
+  bool pendingSinglePress = false;
+  bool secondPressCandidate = false;
+
+  unsigned long singlePressDeadline = 0;
+
+  // Compass Lock
+  bool compassEnabled = false;
+
+  // Estado da cana
+  bool caneFallen = false;
+  bool fallBeaconActive = false;
+
+  // Alimentação
+  bool charging = false;
+  bool inactive = false;
+  bool shutdownRequired = false;
+
+  // SOS
+  bool sosCountdownActive = false;
+  bool sosAlreadyTriggered = false;
+
+  unsigned long sosCountdownStart = 0;
+  unsigned long lastCountdownUpdate = 0;
+
+  uint8_t lastDisplayedSecond = 255;
+
+  // ===================================================
+  // ALTERAR ESTADO
+  // ===================================================
+
+  void changeState(CaneState newState) {
+
+    if (newState == currentState) {
+      return;
+    }
+
+    currentState = newState;
+
+    if (outputs.stateChanged != nullptr) {
+      outputs.stateChanged(currentState);
+    }
+  }
+
+  // ===================================================
+  // ATUALIZAR ESTADO GERAL
+  // ===================================================
+
+  void updateSystemState() {
+
+    if (sosCountdownActive) {
+      changeState(STATE_SOS_COUNTDOWN);
+    }
+
+    else if (charging) {
+      changeState(STATE_CHARGING);
+    }
+
+    else if (shutdownRequired) {
+      changeState(STATE_SHUTDOWN);
+    }
+
+    else if (inactive) {
+      changeState(STATE_SUSPENDED);
+    }
+
+    else if (compassEnabled) {
+      changeState(STATE_COMPASS_LOCK);
+    }
+
+    else {
+      changeState(STATE_ACTIVE);
+    }
+  }
+
+  // ===================================================
+  // PRESSAO CURTA
+  // ===================================================
+
+  void executeShortPress() {
+
+    pendingSinglePress = false;
+
+    if (outputs.requestBatteryLevel != nullptr) {
+      outputs.requestBatteryLevel();
+    }
+
+  }
+
+  // ===================================================
+  // PRESSAO DUPLA
+  // ===================================================
+
+  void executeDoublePress() {
+
+    pendingSinglePress = false;
+    secondPressCandidate = false;
+
+    if (outputs.requestEnvironmentDescription != nullptr) {
+      outputs.requestEnvironmentDescription();
+    }
+
+  }
+
+  // ===================================================
+  // PRESSAO LONGA - COMPASS LOCK
+  // ===================================================
+
+  void executeCompassToggle() {
+
+    compassEnabled = !compassEnabled;
+
+    if (outputs.toggleCompassLock != nullptr) {
+      outputs.toggleCompassLock();
+    }
+
+    updateSystemState();
+
+  }
+
+  // ===================================================
+  // INICIAR CONTAGEM DECRESCENTE SOS
+  // ===================================================
+
+  void startSOS() {
+
+    // Se existia uma primeira pressão curta pendente,
+    // executa a respetiva ação.
+    if (pendingSinglePress) {
+      executeShortPress();
+    }
+
+    secondPressCandidate = false;
+
+    sosCountdownActive = true;
+    sosAlreadyTriggered = true;
+
+    sosCountdownStart = millis();
+    lastCountdownUpdate = sosCountdownStart;
+
+    lastDisplayedSecond = 255;
+
+    if (outputs.startSOSCountdown != nullptr) {
+      outputs.startSOSCountdown(5);
+    }
+
+    updateSystemState();
+
+  }
+
+  // ===================================================
+  // CANCELAR SOS
+  // ===================================================
+
+  void cancelSOS() {
+
+    sosCountdownActive = false;
+    sosAlreadyTriggered = false;
+
+    if (outputs.cancelSOSCountdown != nullptr) {
+      outputs.cancelSOSCountdown();
+    }
+
+    updateSystemState();
+
+  }
+
+  // ===================================================
+  // ATUALIZAR CONTAGEM DECRESCENTE
+  // ===================================================
+
+  void updateSOS() {
+
+    if (!sosCountdownActive) {
+      return;
+    }
+
+    unsigned long elapsed = millis() - sosCountdownStart;
+
+    // Contagem de 5 segundos terminada
+    if (elapsed >= SOS_COUNTDOWN_TIME) {
+
+      sosCountdownActive = false;
+
+      // Enviar pedido SOS
+      if (outputs.sendSOS != nullptr) {
+        outputs.sendSOS();
+      }
+
+      updateSystemState();
+      return;
+    }
+
+    // Atualizar indicação da contagem
+    uint8_t remainingSeconds =
+      5 - (elapsed / 1000);
+
+    if (remainingSeconds != lastDisplayedSecond) {
+
+      lastDisplayedSecond = remainingSeconds;
+
+      if (outputs.startSOSCountdown != nullptr) {
+        outputs.startSOSCountdown(remainingSeconds);
+      }
+
+    }
+
+  }
+
+  // ===================================================
+  // DETETAR PRESSAO DO BOTAO
+  // ===================================================
+
+  void onButtonPressed() {
+
+    // Qualquer pressão com a cana caída
+    // deve parar o sinalizador acústico.
+    if (caneFallen && fallBeaconActive) {
+
+      fallBeaconActive = false;
+
+      if (outputs.stopFallBeacon != nullptr) {
+        outputs.stopFallBeacon();
+      }
+
+      return;
+    }
+
+    // Outra pressão durante a contagem SOS cancela
+    if (sosCountdownActive) {
+      cancelSOS();
+      return;
+    }
+
+    buttonPressed = true;
+    buttonPressTime = millis();
+
+    secondPressCandidate = pendingSinglePress;
+
+  }
+
+  // ===================================================
+  // DETETAR LIBERTACAO DO BOTAO
+  // ===================================================
+
+  void onButtonReleased() {
+
+    if (!buttonPressed) {
+      return;
+    }
+
+    buttonPressed = false;
+
+    unsigned long pressDuration =
+      millis() - buttonPressTime;
+
+    // Uma pressão de 3 segundos é tratada
+    // pelo updateButton enquanto o botão está premido.
+    if (sosAlreadyTriggered) {
+      sosAlreadyTriggered = false;
+      secondPressCandidate = false;
+      return;
+    }
+
+    // Pressão longa de 1 segundo:
+    // ativar/desativar Compass Lock.
+    if (pressDuration >= COMPASS_PRESS_TIME) {
+
+      if (pendingSinglePress) {
+        executeShortPress();
+      }
+
+      secondPressCandidate = false;
+
+      executeCompassToggle();
+      return;
+    }
+
+    // Pressão curta
+    if (secondPressCandidate) {
+
+      executeDoublePress();
+
+    }
+
+    else {
+
+      pendingSinglePress = true;
+
+      singlePressDeadline =
+        millis() + DOUBLE_PRESS_TIME;
+
+    }
+
+  }
+
+  // ===================================================
+  // LEITURA E CLASSIFICACAO DO BOTAO
+  // ===================================================
+
+  void updateButton() {
+
+    bool rawState = digitalRead(BUTTON_PIN);
+
+    if (rawState != lastRawButtonState) {
+
+      lastDebounceTime = millis();
+      lastRawButtonState = rawState;
+
+    }
+
+    if ((millis() - lastDebounceTime) >= DEBOUNCE_TIME) {
+
+      if (rawState != stableButtonState) {
+
+        stableButtonState = rawState;
+
+        if (stableButtonState == LOW) {
+          onButtonPressed();
+        }
+
+        else {
+          onButtonReleased();
+        }
+
+      }
+
+    }
+
+    // Detetar pressão de 3 segundos
+    if (buttonPressed && !sosAlreadyTriggered) {
+
+      if (millis() - buttonPressTime >= SOS_PRESS_TIME) {
+        startSOS();
+      }
+
+    }
+
+    // Se não houve segunda pressão,
+    // executar a ação da pressão curta.
+    if (pendingSinglePress &&
+        !secondPressCandidate &&
+        (long)(millis() - singlePressDeadline) >= 0) {
+
+      executeShortPress();
+
+    }
+
+    // Se a segunda pressão começou, mas afinal
+    // foi uma pressão longa, executar a primeira
+    // pressão curta antes de tratar a segunda.
+    if (secondPressCandidate &&
+        buttonPressed &&
+        millis() - buttonPressTime >= COMPASS_PRESS_TIME &&
+        !sosAlreadyTriggered) {
+
+      if (pendingSinglePress) {
+        executeShortPress();
+      }
+
+      secondPressCandidate = false;
+
+    }
+
+  }
+
+public:
+
+  // ===================================================
+  // INICIALIZACAO
+  // ===================================================
+
+  void begin(StateManagerOutputs moduleOutputs) {
+
+    outputs = moduleOutputs;
+
+    pinMode(BUTTON_PIN, INPUT_PULLUP);
+
+    lastRawButtonState = digitalRead(BUTTON_PIN);
+    stableButtonState = lastRawButtonState;
+
+    updateSystemState();
+
+  }
+
+  // ===================================================
+  // CICLO PRINCIPAL
+  // ===================================================
+
+  void update() {
+
+    updateButton();
+    updateSOS();
+    updateSystemState();
+
+  }
+
+  // ===================================================
+  // INFORMACAO RECEBIDA DOS OUTROS MODULOS
+  // ===================================================
+
+  void setCharging(bool value) {
+
+    charging = value;
+
+    if (charging) {
+      compassEnabled = false;
+      pendingSinglePress = false;
+      secondPressCandidate = false;
+    }
+
+    updateSystemState();
+
+  }
+
+  void setInactive(bool value) {
+
+    inactive = value;
+    updateSystemState();
+
+  }
+
+  void setShutdownRequired(bool value) {
+
+    shutdownRequired = value;
+    updateSystemState();
+
+  }
+
+  void setCaneFallen(bool value) {
+
+    caneFallen = value;
+
+    if (value) {
+      fallBeaconActive = true;
+    }
+    else {
+      fallBeaconActive = false;
+    }
+
+  }
+
+  void setFallBeaconActive(bool value) {
+
+    fallBeaconActive = value;
+
+  }
+
+  // Consultar estado atual
+  CaneState getState() {
+
+    return currentState;
+
+  }
+
+  bool isCompassEnabled() {
+
+    return compassEnabled;
+
+  }
+
+  bool isSOSActive() {
+
+    return sosCountdownActive;
+
+  }
+
+};
+
+// =====================================================
+// OBJETO GLOBAL
+// =====================================================
+
+StateManager stateManager;
+
+// =====================================================
+// FUNCOES DE TESTE / INTERFACE
+// =====================================================
+
+void batteryRequest() {
+  Serial.println("Pedido: nivel da bateria");
+}
+
+void environmentRequest() {
+  Serial.println("Pedido: descricao do ambiente");
+}
+
+void compassToggle() {
+  Serial.println("Pedido: alternar Compass Lock");
+}
+
+void sendSOSRequest() {
+  Serial.println("SOS enviado para o modulo de comunicacao");
+}
+
+void countdownSignal(uint8_t seconds) {
+  Serial.print("Contagem SOS: ");
+  Serial.println(seconds);
+}
+
+void cancelCountdownSignal() {
+  Serial.println("Contagem SOS cancelada");
+}
+
+void stopFallBeacon() {
+  Serial.println("Parar sinalizador acustico da cana");
+}
+
+void stateChanged(CaneState state) {
+
+  Serial.print("Novo estado: ");
+
+  switch (state) {
+
+    case STATE_ACTIVE:
+      Serial.println("ATIVO");
+      break;
+
+    case STATE_COMPASS_LOCK:
+      Serial.println("COMPASS LOCK");
+      break;
+
+    case STATE_SUSPENDED:
+      Serial.println("SUSPENSAO");
+      break;
+
+    case STATE_CHARGING:
+      Serial.println("CARREGAMENTO");
+      break;
+
+    case STATE_SOS_COUNTDOWN:
+      Serial.println("CONTAGEM SOS");
+      break;
+
+    case STATE_SHUTDOWN:
+      Serial.println("ENCERRAMENTO");
+      break;
+
+  }
+
+}
+
+// =====================================================
+// SETUP
+// =====================================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  StateManagerOutputs outputs;
+
+  outputs.requestBatteryLevel = batteryRequest;
+  outputs.requestEnvironmentDescription = environmentRequest;
+  outputs.toggleCompassLock = compassToggle;
+
+  outputs.sendSOS = sendSOSRequest;
+
+  outputs.startSOSCountdown = countdownSignal;
+  outputs.cancelSOSCountdown = cancelCountdownSignal;
+
+  outputs.stopFallBeacon = stopFallBeacon;
+
+  outputs.stateChanged = stateChanged;
+
+  stateManager.begin(outputs);
+
+}
+
+// =====================================================
+// LOOP
+// =====================================================
+
+void loop() {
+
+  stateManager.update();
+
+}
+
