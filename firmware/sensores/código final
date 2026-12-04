@@ -1,1 +1,999 @@
+#include <Arduino.h>
+#include <SPI.h>
+#include <math.h>
+#include <Adafruit_BNO08x.h>
 
+// =====================================================
+// 1. PINOS (ESP32-S3 - RELATORIO D2.a)
+// =====================================================
+#define BATTERY_PIN   1
+#define BUTTON_PIN    2
+#define BUZZER_PIN    3
+
+#define MOTOR_FRONT   4
+#define MOTOR_TOP     5
+#define MOTOR_LEFT    6
+#define MOTOR_RIGHT   7
+
+#define BNO_RST       8
+#define BNO_INT       9
+#define BNO_CS        10
+#define BNO_MOSI      11
+#define BNO_SCK       12
+#define BNO_MISO      13
+#define BNO_WAKE      47
+
+#define TOP_RX        15
+#define TOP_TX        16
+#define FRONT_RX      17
+#define FRONT_TX      18
+
+#define CHARGING_PIN  38
+
+// =====================================================
+// 2. CONSTANTES E TEMPOS (DOS CODIGOS INDIVIDUAIS)
+// =====================================================
+#define SENSOR_BAUD            9600
+#define MIN_DISTANCE_MM        200
+#define MAX_DISTANCE_MM        4500
+#define SENSOR_TIMEOUT_MS      1000
+#define FILTER_SIZE            3
+
+#define PWM_FREQUENCY          20000
+#define PWM_RESOLUTION         8
+#define MAX_DUTY               180
+#define COMPASS_REDUCED_FACTOR 0.25f
+#define PULSE_DURATION         100
+#define INTERLEAVE_TIME        100
+
+#define BATTERY_DIVIDER_RATIO  2.0f
+#define BATTERY_SAMPLES        10
+#define BATTERY_LOW_VOLTAGE    3.30f
+#define BATTERY_CRITICAL_VOLT  3.10f
+#define BATTERY_SHUTDOWN_VOLT  3.00f
+#define CHARGING_DEBOUNCE_MS   500
+
+const float G = 9.80665f;
+const float LIMITE_QUEDA_LIVRE = 0.35f;
+const float LIMITE_IMPACTO     = 1.80f;
+const float LIMITE_HORIZONTAL  = 0.35f;
+const float LIMITE_VERTICAL    = 0.85f;
+const float LIMITE_MOVIMENTO   = 0.10f;
+const float LIMITE_VAR_GRAV    = 0.05f;
+const int   EIXO_CANA          = 2; // 0=X, 1=Y, 2=Z
+
+const float DEADBAND_DEG       = 3.0f;
+const float MAX_CORR_DEG       = 30.0f;
+const uint8_t MIN_MAG_ACC      = 2;
+
+const unsigned long DEBOUNCE_TIME       = 40;
+const unsigned long DOUBLE_PRESS_TIME   = 350;
+const unsigned long COMPASS_PRESS_TIME  = 1000;
+const unsigned long SOS_PRESS_TIME      = 3000;
+const unsigned long SOS_COUNTDOWN_TIME  = 5000;
+const unsigned long IDLE_TIMEOUT_MS     = 30000; // T_idle
+const unsigned long DROPPED_FALL_MS     = 45000; // still > 45 s
+const unsigned long FALL_ANSWER_MS      = 30000; // sem resposta (app ou local)
+
+HardwareSerial SensorFront(1);
+HardwareSerial SensorTop(2);
+Adafruit_BNO08x bno(BNO_RST);
+sh2_SensorValue_t sensorValue;
+
+// =====================================================
+// 3. TIPOS E ESTADOS (FIGURA 6.2 + CODE_STATEMANAGER)
+// =====================================================
+enum CaneState {
+  STATE_BOOT,
+  STATE_ACTIVE,
+  STATE_COMPASS_LOCK,
+  STATE_SLEEP,
+  STATE_CHARGING,
+  STATE_DROPPED,
+  STATE_POSSIBLE_FALL,
+  STATE_SOS
+};
+
+enum AlertLevel {
+  ALERT_NONE,
+  ALERT_LOW,
+  ALERT_MEDIUM,
+  ALERT_HIGH,
+  ALERT_CRITICAL
+};
+
+enum TurnDirection {
+  TURN_NONE,
+  TURN_LEFT,
+  TURN_RIGHT
+};
+
+enum SystemMsg {
+  SYS_NONE,
+  SYS_LOW_BATTERY,
+  SYS_SENSOR_ERROR,
+  SYS_SOS_COUNTDOWN
+};
+
+// =====================================================
+// 4. MODULO OBSTACULOS (BASEADO EM code_deteçao_obstaculos)
+// =====================================================
+struct UltrasonicSensor {
+  uint16_t rawMm = 0;
+  uint16_t filteredMm = 0;
+  uint16_t samples[FILTER_SIZE] = {0};
+  uint8_t sampleIdx = 0;
+  uint8_t sampleCount = 0;
+  unsigned long lastValidMs = 0;
+  bool ok = false;
+  AlertLevel alert = ALERT_NONE;
+};
+
+class UltrasonicModule {
+  UltrasonicSensor frontData;
+  UltrasonicSensor topData;
+  uint8_t fFrame[4], tFrame[4];
+  uint8_t fLen = 0, tLen = 0;
+
+  uint16_t median3(const UltrasonicSensor& s) {
+    uint16_t v[FILTER_SIZE];
+    for (uint8_t i = 0; i < s.sampleCount; i++) v[i] = s.samples[i];
+    for (uint8_t i = 0; i < s.sampleCount; i++) {
+      for (uint8_t j = i + 1; j < s.sampleCount; j++) {
+        if (v[j] < v[i]) { uint16_t tmp = v[i]; v[i] = v[j]; v[j] = tmp; }
+      }
+    }
+    return v[s.sampleCount / 2];
+  }
+
+  void parseByte(HardwareSerial& port, UltrasonicSensor& s, uint8_t* frame, uint8_t& len) {
+    while (port.available() > 0) {
+      uint8_t b = port.read();
+      if (len == 0) {
+        if (b == 0xFF) { frame[0] = b; len = 1; }
+        continue;
+      }
+      frame[len++] = b;
+      if (len == 4) {
+        uint8_t sum = (frame[0] + frame[1] + frame[2]) & 0xFF;
+        if (sum == frame[3]) {
+          uint16_t dist = ((uint16_t)frame[1] << 8) | frame[2];
+          if (dist >= MIN_DISTANCE_MM && dist <= MAX_DISTANCE_MM) {
+            s.rawMm = dist;
+            s.lastValidMs = millis();
+            s.samples[s.sampleIdx] = dist;
+            s.sampleIdx = (s.sampleIdx + 1) % FILTER_SIZE;
+            if (s.sampleCount < FILTER_SIZE) s.sampleCount++;
+            s.filteredMm = median3(s);
+            s.ok = true;
+          }
+          len = 0;
+        } else {
+          int8_t next0xFF = -1;
+          for (uint8_t i = 1; i < 4; i++) {
+            if (frame[i] == 0xFF) { next0xFF = i; break; }
+          }
+          if (next0xFF >= 0) {
+            uint8_t rem = 4 - next0xFF;
+            for (uint8_t i = 0; i < rem; i++) frame[i] = frame[next0xFF + i];
+            len = rem;
+          } else {
+            len = 0;
+          }
+        }
+      }
+    }
+  }
+
+  AlertLevel classify(uint16_t mm, bool isFront) {
+    if (isFront) {
+      if (mm > 2500) return ALERT_NONE;
+      if (mm > 1500) return ALERT_LOW;
+      if (mm > 800)  return ALERT_MEDIUM;
+      if (mm > 400)  return ALERT_HIGH;
+      return ALERT_CRITICAL;
+    } else {
+      if (mm > 1500) return ALERT_NONE;
+      if (mm > 1000) return ALERT_LOW;
+      if (mm > 600)  return ALERT_MEDIUM;
+      if (mm > 300)  return ALERT_HIGH;
+      return ALERT_CRITICAL;
+    }
+  }
+
+public:
+  void update(unsigned long now) {
+    parseByte(SensorFront, frontData, fFrame, fLen);
+    parseByte(SensorTop, topData, tFrame, tLen);
+
+    if (frontData.lastValidMs == 0 || (now - frontData.lastValidMs) > SENSOR_TIMEOUT_MS) {
+      frontData.ok = false;
+      frontData.alert = ALERT_NONE;
+    } else {
+      frontData.ok = true;
+      frontData.alert = classify(frontData.filteredMm, true);
+    }
+
+    if (topData.lastValidMs == 0 || (now - topData.lastValidMs) > SENSOR_TIMEOUT_MS) {
+      topData.ok = false;
+      topData.alert = ALERT_NONE;
+    } else {
+      topData.ok = true;
+      topData.alert = classify(topData.filteredMm, false);
+    }
+  }
+
+  AlertLevel getFrontAlert() const { return frontData.alert; }
+  AlertLevel getTopAlert() const { return topData.alert; }
+  bool hasSensorError() const { return (!frontData.ok || !topData.ok); }
+};
+
+// =====================================================
+// 5. MODULO IMU (COMPASS LOCK + QUEDA/IMOBILIDADE)
+// =====================================================
+class ImuModule {
+  enum DropPhase { PHASE_NONE, PHASE_FREEFALL, PHASE_WAIT_IMPACT, PHASE_CONFIRM };
+
+  bool ok = false;
+  float ax = 0, ay = 0, az = 0;
+  float gx = 0, gy = 0, gz = 0;
+  float lx = 0, ly = 0, lz = 0;
+  float headingDeg = 0.0f;
+  uint8_t magAccuracy = 0;
+
+  bool compassEnabled = false;
+  float refHeading = 0.0f;
+  TurnDirection turnDir = TURN_NONE;
+  uint8_t turnIntensity = 0;
+  bool magneticDisturbance = false;
+
+  DropPhase dropPhase = PHASE_NONE;
+  unsigned long tFreefall = 0;
+  unsigned long tImpact = 0;
+  unsigned long tConfirm = 0;
+  float lastGX = 0, lastGY = 0, lastGZ = 0;
+  bool gravInit = false;
+
+  bool dropDetectedEvent = false;
+  bool pickedUpEvent = false;
+  bool motionDetectedEvent = false;
+
+  void enableReports() {
+    bno.enableReport(SH2_ACCELEROMETER, 10000);
+    bno.enableReport(SH2_GRAVITY, 10000);
+    bno.enableReport(SH2_LINEAR_ACCELERATION, 10000);
+    bno.enableReport(SH2_ROTATION_VECTOR, 20000);
+  }
+
+  float normalizeDeg(float d) {
+    while (d < 0.0f) d += 360.0f;
+    while (d >= 360.0f) d -= 360.0f;
+    return d;
+  }
+
+  float angularError(float refD, float curD) {
+    float err = refD - curD;
+    while (err > 180.0f) err -= 360.0f;
+    while (err < -180.0f) err += 360.0f;
+    return err;
+  }
+
+  bool isHorizontal() {
+    float mg = sqrt(gx * gx + gy * gy + gz * gz);
+    if (mg < 7.0f) return false;
+    float axis = (EIXO_CANA == 0) ? gx : ((EIXO_CANA == 1) ? gy : gz);
+    return (fabs(axis) / mg) < LIMITE_HORIZONTAL;
+  }
+
+  bool isVertical() {
+    float mg = sqrt(gx * gx + gy * gy + gz * gz);
+    if (mg < 7.0f) return false;
+    float axis = (EIXO_CANA == 0) ? gx : ((EIXO_CANA == 1) ? gy : gz);
+    return (fabs(axis) / mg) > LIMITE_VERTICAL;
+  }
+
+public:
+  bool begin() {
+    pinMode(BNO_WAKE, OUTPUT);
+    digitalWrite(BNO_WAKE, HIGH);
+    SPI.begin(BNO_SCK, BNO_MISO, BNO_MOSI, BNO_CS);
+    ok = bno.begin_SPI(BNO_CS, BNO_INT, &SPI);
+    if (ok) enableReports();
+    return ok;
+  }
+
+  void setCompassEnabled(bool enable) {
+    compassEnabled = enable;
+    if (enable) {
+      refHeading = normalizeDeg(headingDeg);
+      magneticDisturbance = false;
+    } else {
+      turnDir = TURN_NONE;
+      turnIntensity = 0;
+    }
+  }
+
+  void update(unsigned long now, bool monitoringDrop, bool checkingPickup) {
+    dropDetectedEvent = false;
+    pickedUpEvent = false;
+    motionDetectedEvent = false;
+
+    if (!ok) return;
+    if (bno.wasReset()) enableReports();
+
+    while (bno.getSensorEvent(&sensorValue)) {
+      switch (sensorValue.sensorId) {
+        case SH2_ACCELEROMETER:
+          ax = sensorValue.un.accelerometer.x;
+          ay = sensorValue.un.accelerometer.y;
+          az = sensorValue.un.accelerometer.z;
+          break;
+        case SH2_GRAVITY:
+          gx = sensorValue.un.gravity.x;
+          gy = sensorValue.un.gravity.y;
+          gz = sensorValue.un.gravity.z;
+          break;
+        case SH2_LINEAR_ACCELERATION:
+          lx = sensorValue.un.linearAcceleration.x;
+          ly = sensorValue.un.linearAcceleration.y;
+          lz = sensorValue.un.linearAcceleration.z;
+          break;
+        case SH2_ROTATION_VECTOR: {
+          float qw = sensorValue.un.rotationVector.real;
+          float qx = sensorValue.un.rotationVector.i;
+          float qy = sensorValue.un.rotationVector.j;
+          float qz = sensorValue.un.rotationVector.k;
+          float yaw = atan2(2.0f * (qw * qz + qx * qy), 1.0f - 2.0f * (qy * qy + qz * qz));
+          headingDeg = normalizeDeg(yaw * 180.0f / PI);
+          magAccuracy = sensorValue.status & 0x03;
+          break;
+        }
+      }
+    }
+
+    float linG = sqrt(lx * lx + ly * ly + lz * lz) / G;
+    if (linG >= LIMITE_MOVIMENTO) {
+      motionDetectedEvent = true;
+    }
+
+    // Compass Lock
+    turnDir = TURN_NONE;
+    turnIntensity = 0;
+    if (compassEnabled) {
+      if (magAccuracy < MIN_MAG_ACC) {
+        magneticDisturbance = true;
+        compassEnabled = false;
+      } else {
+        magneticDisturbance = false;
+        float err = angularError(refHeading, headingDeg);
+        if (fabs(err) > DEADBAND_DEG) {
+          turnDir = (err > 0.0f) ? TURN_LEFT : TURN_RIGHT;
+          float f = fabs(err) / MAX_CORR_DEG;
+          if (f > 1.0f) f = 1.0f;
+          turnIntensity = (uint8_t)(f * 100.0f);
+        }
+      }
+    }
+
+    // Detecao de queda (baseado em code_deteçao_queda)
+    float accG = sqrt(ax * ax + ay * ay + az * az) / G;
+    if (monitoringDrop) {
+      switch (dropPhase) {
+        case PHASE_NONE:
+          if (accG < LIMITE_QUEDA_LIVRE) {
+            tFreefall = now;
+            dropPhase = PHASE_FREEFALL;
+          }
+          break;
+        case PHASE_FREEFALL:
+          if (accG >= LIMITE_QUEDA_LIVRE) {
+            if (now - tFreefall >= 150) {
+              tImpact = now;
+              dropPhase = PHASE_WAIT_IMPACT;
+            } else {
+              dropPhase = PHASE_NONE;
+            }
+          }
+          break;
+        case PHASE_WAIT_IMPACT:
+          if (accG > LIMITE_IMPACTO) {
+            tConfirm = now;
+            gravInit = false;
+            dropPhase = PHASE_CONFIRM;
+          } else if (now - tImpact > 3000) {
+            dropPhase = PHASE_NONE;
+          }
+          break;
+        case PHASE_CONFIRM:
+          if (isVertical()) {
+            dropPhase = PHASE_NONE;
+          } else if (isHorizontal() && isStill()) {
+            if (now - tConfirm >= 2000) {
+              dropPhase = PHASE_NONE;
+              dropDetectedEvent = true;
+            }
+          } else {
+            tConfirm = now;
+          }
+          break;
+      }
+    } else {
+      dropPhase = PHASE_NONE;
+    }
+
+    if (checkingPickup && isVertical()) {
+      pickedUpEvent = true;
+      gravInit = false;
+    }
+  }
+
+  bool isStill() {
+    float linG = sqrt(lx * lx + ly * ly + lz * lz) / G;
+    float ngX = gx / G, ngY = gy / G, ngZ = gz / G;
+    if (!gravInit) {
+      lastGX = ngX; lastGY = ngY; lastGZ = ngZ;
+      gravInit = true;
+      return false;
+    }
+    bool stable = (fabs(ngX - lastGX) < LIMITE_VAR_GRAV) &&
+                  (fabs(ngY - lastGY) < LIMITE_VAR_GRAV) &&
+                  (fabs(ngZ - lastGZ) < LIMITE_VAR_GRAV);
+    lastGX = ngX; lastGY = ngY; lastGZ = ngZ;
+    return (linG < LIMITE_MOVIMENTO) && stable;
+  }
+
+  bool consumeDropEvent() { bool e = dropDetectedEvent; dropDetectedEvent = false; return e; }
+  bool consumePickedUpEvent() { bool e = pickedUpEvent; pickedUpEvent = false; return e; }
+  bool hasMotion() const { return motionDetectedEvent; }
+  bool wasMagneticDisturbance() const { return magneticDisturbance; }
+  TurnDirection getTurnDir() const { return turnDir; }
+  uint8_t getTurnIntensity() const { return turnIntensity; }
+};
+
+// =====================================================
+// 6. MODULO POWER (BASEADO EM code_power_manager)
+// =====================================================
+class PowerModule {
+  float voltage = 4.0f;
+  bool charging = false;
+  bool prevChgRaw = false;
+  unsigned long tChgChange = 0;
+  unsigned long lastRead = 0;
+
+public:
+  void begin() {
+    pinMode(CHARGING_PIN, INPUT);
+    analogReadResolution(12);
+    analogSetPinAttenuation(BATTERY_PIN, ADC_11db);
+    prevChgRaw = (digitalRead(CHARGING_PIN) == HIGH);
+    charging = prevChgRaw;
+    tChgChange = millis();
+  }
+
+  void update(unsigned long now) {
+    bool rawChg = (digitalRead(CHARGING_PIN) == HIGH);
+    if (rawChg != prevChgRaw) {
+      prevChgRaw = rawChg;
+      tChgChange = now;
+    }
+    if ((now - tChgChange) >= CHARGING_DEBOUNCE_MS) {
+      charging = rawChg;
+    }
+
+    if (now - lastRead >= 1000) {
+      lastRead = now;
+      uint32_t sum = 0;
+      for (int i = 0; i < BATTERY_SAMPLES; i++) {
+        sum += analogReadMilliVolts(BATTERY_PIN);
+        delay(2);
+      }
+      voltage = ((float)sum / BATTERY_SAMPLES / 1000.0f) * BATTERY_DIVIDER_RATIO;
+    }
+  }
+
+  bool isCharging() const { return charging; }
+  float getVoltage() const { return voltage; }
+  bool isLowBattery() const { return (!charging && voltage <= BATTERY_LOW_VOLTAGE); }
+};
+
+// =====================================================
+// 7. MODULO HAPTIC + BUZZER (BASEADO EM code_haptic_manager)
+// =====================================================
+class ActuatorModule {
+  unsigned long tInterleave = 0;
+  bool frontSlot = true;
+  unsigned long tSysMsg = 0;
+  SystemMsg sysMsg = SYS_NONE;
+  unsigned long tBuzzer = 0;
+  bool buzzerOn = false;
+
+  uint8_t toDuty(uint8_t pct) {
+    if (pct > 100) pct = 100;
+    return (uint8_t)((pct * MAX_DUTY) / 100);
+  }
+
+  unsigned long periodMs(AlertLevel lvl) {
+    switch (lvl) {
+      case ALERT_LOW:      return 1000;
+      case ALERT_MEDIUM:   return 400;
+      case ALERT_HIGH:     return 200;
+      case ALERT_CRITICAL: return 0;
+      default:             return 0;
+    }
+  }
+
+  uint8_t intensityFor(AlertLevel lvl) {
+    switch (lvl) {
+      case ALERT_LOW:      return 45;
+      case ALERT_MEDIUM:   return 60;
+      case ALERT_HIGH:     return 80;
+      case ALERT_CRITICAL: return 100;
+      default:             return 0;
+    }
+  }
+
+  bool activePulse(AlertLevel lvl, unsigned long now) {
+    if (lvl == ALERT_NONE) return false;
+    if (lvl == ALERT_CRITICAL) return true;
+    unsigned long p = periodMs(lvl);
+    return (p > 0) && ((now % p) < PULSE_DURATION);
+  }
+
+public:
+  void begin() {
+    pinMode(BUZZER_PIN, OUTPUT);
+    digitalWrite(BUZZER_PIN, LOW);
+    ledcAttach(MOTOR_FRONT, PWM_FREQUENCY, PWM_RESOLUTION);
+    ledcAttach(MOTOR_TOP, PWM_FREQUENCY, PWM_RESOLUTION);
+    ledcAttach(MOTOR_LEFT, PWM_FREQUENCY, PWM_RESOLUTION);
+    ledcAttach(MOTOR_RIGHT, PWM_FREQUENCY, PWM_RESOLUTION);
+    stopAll();
+  }
+
+  void stopAll() {
+    ledcWrite(MOTOR_FRONT, 0);
+    ledcWrite(MOTOR_TOP, 0);
+    ledcWrite(MOTOR_LEFT, 0);
+    ledcWrite(MOTOR_RIGHT, 0);
+    buzzerOn = false;
+    digitalWrite(BUZZER_PIN, LOW);
+  }
+
+  void setSystemMsg(SystemMsg m, unsigned long now) {
+    if (sysMsg != m) {
+      sysMsg = m;
+      tSysMsg = now;
+    }
+  }
+
+  void update(unsigned long now, CaneState state, AlertLevel fAlert, AlertLevel tAlert,
+              TurnDirection cDir, uint8_t cInt, bool beaconActive) {
+    if (state == STATE_CHARGING || state == STATE_SLEEP || state == STATE_BOOT) {
+      stopAll();
+      return;
+    }
+
+    // Buzzer: beacon em DROPPED ou sirene em SOS
+    if (state == STATE_SOS || (state == STATE_DROPPED && beaconActive)) {
+      unsigned long bPeriod = (state == STATE_SOS) ? 150 : 500;
+      if (now - tBuzzer >= bPeriod) {
+        tBuzzer = now;
+        buzzerOn = !buzzerOn;
+        digitalWrite(BUZZER_PIN, buzzerOn);
+      }
+    } else {
+      buzzerOn = false;
+      digitalWrite(BUZZER_PIN, LOW);
+    }
+
+    uint8_t dF = 0, dT = 0, dL = 0, dR = 0;
+    bool obsAllowed = (state == STATE_ACTIVE || state == STATE_COMPASS_LOCK);
+    bool fOn = obsAllowed && (fAlert != ALERT_NONE);
+    bool tOn = obsAllowed && (tAlert != ALERT_NONE);
+
+    if (fOn || tOn) {
+      if (fOn && tOn) {
+        if (now - tInterleave >= INTERLEAVE_TIME) {
+          tInterleave = now;
+          frontSlot = !frontSlot;
+        }
+        if (frontSlot) {
+          if (activePulse(fAlert, now)) dF = toDuty(intensityFor(fAlert));
+        } else {
+          if (activePulse(tAlert, now)) dT = toDuty(intensityFor(tAlert));
+        }
+      } else if (fOn) {
+        if (activePulse(fAlert, now)) dF = toDuty(intensityFor(fAlert));
+      } else {
+        if (activePulse(tAlert, now)) dT = toDuty(intensityFor(tAlert));
+      }
+
+      if (state == STATE_COMPASS_LOCK) {
+        uint8_t red = (uint8_t)(cInt * COMPASS_REDUCED_FACTOR);
+        if (cDir == TURN_LEFT)  dL = toDuty(red);
+        if (cDir == TURN_RIGHT) dR = toDuty(red);
+      }
+    } else if (sysMsg != SYS_NONE) {
+      unsigned long el = now - tSysMsg;
+      bool p = false;
+      if (sysMsg == SYS_SOS_COUNTDOWN) p = (el % 300 < 150);
+      else if (sysMsg == SYS_LOW_BATTERY) p = (el % 2000 < 500);
+      else if (sysMsg == SYS_SENSOR_ERROR) {
+        p = (el % 1500 < 120) || (el % 1500 >= 250 && el % 1500 < 370) || (el % 1500 >= 500 && el % 1500 < 620);
+      }
+      uint8_t sd = p ? toDuty(75) : 0;
+      dF = dT = dL = dR = sd;
+    } else if (state == STATE_COMPASS_LOCK) {
+      if (cDir == TURN_LEFT)  dL = toDuty(cInt);
+      if (cDir == TURN_RIGHT) dR = toDuty(cInt);
+    }
+
+    ledcWrite(MOTOR_FRONT, dF);
+    ledcWrite(MOTOR_TOP, dT);
+    ledcWrite(MOTOR_LEFT, dL);
+    ledcWrite(MOTOR_RIGHT, dR);
+  }
+};
+
+// =====================================================
+// 8. STATE MANAGER (SELECIONA O ESTADO DA FIGURA 6.2)
+// =====================================================
+class StateManager {
+  CaneState state = STATE_BOOT;
+  CaneState previousState = STATE_ACTIVE;
+
+  // Botao (baseado no teu code_state_manager)
+  bool lastRawBtn = HIGH;
+  bool stableBtn = HIGH;
+  unsigned long tDebounce = 0;
+  unsigned long tBtnPress = 0;
+  bool btnPressed = false;
+  bool sosAlreadyTriggered = false;
+  bool pendingSinglePress = false;
+  bool secondPressCandidate = false;
+  unsigned long tSingleDeadline = 0;
+
+  // Flags de estado e temporizadores
+  bool compassMode = false;
+  bool beaconActive = false;
+  bool sosCountdownActive = false;
+  bool sosSentFlag = false;
+  unsigned long tSosCountdownStart = 0;
+  uint8_t lastShownSec = 255;
+
+  unsigned long tLastMotion = 0;
+  unsigned long tDroppedSince = 0;
+  unsigned long tFallPromptSince = 0;
+
+  void setState(CaneState next) {
+    if (next == state) return;
+    state = next;
+    Serial.print("[STATE MANAGER] Estado atual: ");
+    switch (state) {
+      case STATE_BOOT:          Serial.println("BOOT"); break;
+      case STATE_ACTIVE:        Serial.println("ACTIVE"); break;
+      case STATE_COMPASS_LOCK:  Serial.println("COMPASS LOCK"); break;
+      case STATE_SLEEP:         Serial.println("SLEEP"); break;
+      case STATE_CHARGING:      Serial.println("CHARGING"); break;
+      case STATE_DROPPED:       Serial.println("DROPPED"); break;
+      case STATE_POSSIBLE_FALL: Serial.println("POSSIBLE FALL"); break;
+      case STATE_SOS:           Serial.println("SOS"); break;
+    }
+  }
+
+  void startSosCountdown(unsigned long now) {
+    if (state == STATE_CHARGING) return;
+    if (!sosCountdownActive && state != STATE_SOS) {
+      previousState = (state == STATE_BOOT || state == STATE_SLEEP) ? STATE_ACTIVE : state;
+    }
+    sosCountdownActive = true;
+    sosSentFlag = false;
+    tSosCountdownStart = now;
+    lastShownSec = 255;
+    Serial.println("[SOS] Contagem de 5s iniciada");
+  }
+
+  void cancelSos(unsigned long now) {
+    sosCountdownActive = false;
+    sosSentFlag = false;
+    if (state == STATE_SOS) {
+      setState(previousState);
+    }
+    tLastMotion = now;
+    Serial.println("[SOS] Cancelado");
+  }
+
+  void onShortPress(float voltage) {
+    pendingSinglePress = false;
+    Serial.print("[BTN] Pressao curta -> Bateria: ");
+    Serial.print(voltage, 2);
+    Serial.println(" V");
+  }
+
+  void onDoublePress() {
+    pendingSinglePress = false;
+    secondPressCandidate = false;
+    Serial.println("[BTN] Pressao dupla -> Pedir descricao do ambiente");
+  }
+
+  void onLongPressCompass() {
+    if (state == STATE_CHARGING || state == STATE_SLEEP) return;
+    compassMode = !compassMode;
+    Serial.println(compassMode ? "[COMPASS] Ativado" : "[COMPASS] Desativado");
+  }
+
+  void onButtonDown(unsigned long now, ImuModule& imu) {
+    tLastMotion = now;
+
+    if (state == STATE_SLEEP) {
+      setState(STATE_ACTIVE);
+      return;
+    }
+
+    if (state == STATE_POSSIBLE_FALL) {
+      // "user OK (button)" -> volta a DROPPED com beacon desligado
+      beaconActive = false;
+      setState(STATE_DROPPED);
+      Serial.println("[FALL] User OK -> DROPPED (beacon desligado)");
+      return;
+    }
+
+    if (state == STATE_DROPPED && beaconActive) {
+      beaconActive = false;
+      Serial.println("[DROPPED] Beacon parado pelo botao");
+      return;
+    }
+
+    if (sosCountdownActive) {
+      cancelSos(now);
+      return;
+    }
+
+    if (state == STATE_SOS) {
+      sosSentFlag = false;
+      setState(previousState);
+      return;
+    }
+
+    btnPressed = true;
+    tBtnPress = now;
+    secondPressCandidate = pendingSinglePress;
+    (void)imu;
+  }
+
+  void onButtonUp(unsigned long now) {
+    if (!btnPressed) return;
+    btnPressed = false;
+
+    if (sosAlreadyTriggered) {
+      sosAlreadyTriggered = false;
+      secondPressCandidate = false;
+      return;
+    }
+
+    unsigned long dur = now - tBtnPress;
+    if (dur >= COMPASS_PRESS_TIME) {
+      if (pendingSinglePress) onShortPress(0.0f);
+      secondPressCandidate = false;
+      onLongPressCompass();
+      return;
+    }
+
+    if (secondPressCandidate) {
+      onDoublePress();
+    } else {
+      pendingSinglePress = true;
+      tSingleDeadline = now + DOUBLE_PRESS_TIME;
+    }
+  }
+
+  void updateButton(unsigned long now, ImuModule& imu, float voltage) {
+    bool raw = digitalRead(BUTTON_PIN);
+    if (raw != lastRawBtn) {
+      lastRawBtn = raw;
+      tDebounce = now;
+    }
+    if ((now - tDebounce) >= DEBOUNCE_TIME && raw != stableBtn) {
+      stableBtn = raw;
+      if (stableBtn == LOW) onButtonDown(now, imu);
+      else onButtonUp(now);
+    }
+
+    if (btnPressed && !sosAlreadyTriggered && (now - tBtnPress >= SOS_PRESS_TIME)) {
+      sosAlreadyTriggered = true;
+      pendingSinglePress = false;
+      secondPressCandidate = false;
+      startSosCountdown(now);
+    }
+
+    if (pendingSinglePress && !secondPressCandidate && (long)(now - tSingleDeadline) >= 0) {
+      onShortPress(voltage);
+    }
+  }
+
+  // Seleciona o estado central conforme a Figure 6.2
+  void selectState(unsigned long now, const PowerModule& pwr, ImuModule& imu) {
+    // 1. CHARGING tem prioridade (5 V detetado / removido)
+    if (pwr.isCharging()) {
+      if (state != STATE_CHARGING && state != STATE_SOS) {
+        previousState = (state == STATE_BOOT || state == STATE_SLEEP) ? STATE_ACTIVE : state;
+      }
+      compassMode = false;
+      sosCountdownActive = false;
+      setState(STATE_CHARGING);
+      return;
+    } else if (state == STATE_CHARGING) {
+      setState(previousState);
+    }
+
+    // 2. SOS (hold 3s + contagem 5s, ou escalado de POSSIBLE FALL)
+    if (sosCountdownActive) {
+      unsigned long el = now - tSosCountdownStart;
+      if (el >= SOS_COUNTDOWN_TIME) {
+        sosCountdownActive = false;
+        sosSentFlag = true;
+        setState(STATE_SOS);
+        Serial.println("[SOS] Alerta SOS disparado");
+      } else {
+        uint8_t rem = 5 - (el / 1000);
+        if (rem != lastShownSec) {
+          lastShownSec = rem;
+          Serial.print("[SOS] Contagem: ");
+          Serial.println(rem);
+        }
+      }
+      return;
+    }
+
+    if (state == STATE_SOS) {
+      return;
+    }
+
+    // 3. Movimento / inatividade (SLEEP)
+    if (imu.hasMotion()) {
+      tLastMotion = now;
+      if (state == STATE_SLEEP) {
+        setState(STATE_ACTIVE);
+      }
+    }
+
+    // 4. Queda / DROPPED / POSSIBLE FALL
+    if (state == STATE_ACTIVE || state == STATE_COMPASS_LOCK) {
+      if (imu.consumeDropEvent()) {
+        previousState = state;
+        compassMode = false;
+        beaconActive = true;
+        tDroppedSince = now;
+        setState(STATE_DROPPED);
+        return;
+      }
+    } else if (state == STATE_DROPPED) {
+      if (imu.consumePickedUpEvent()) {
+        beaconActive = false;
+        tLastMotion = now;
+        setState(previousState);
+        return;
+      }
+      if (imu.isStill() && (now - tDroppedSince >= DROPPED_FALL_MS)) {
+        tFallPromptSince = now;
+        setState(STATE_POSSIBLE_FALL);
+        Serial.println("[FALL] Cana parada > 45s -> POSSIBLE FALL");
+        return;
+      }
+    } else if (state == STATE_POSSIBLE_FALL) {
+      if (imu.consumePickedUpEvent()) {
+        beaconActive = false;
+        tLastMotion = now;
+        setState(previousState);
+        return;
+      }
+      if ((now - tFallPromptSince) >= FALL_ANSWER_MS) {
+        previousState = STATE_ACTIVE;
+        sosSentFlag = true;
+        setState(STATE_SOS);
+        Serial.println("[FALL] Sem resposta -> SOS");
+        return;
+      }
+    }
+
+    // 5. Suspensao por perturbacao magnetica no Compass Lock
+    if (state == STATE_COMPASS_LOCK && imu.wasMagneticDisturbance()) {
+      compassMode = false;
+      setState(STATE_ACTIVE);
+      return;
+    }
+
+    // 6. Estado normal: SLEEP, COMPASS LOCK ou ACTIVE
+    if (state == STATE_ACTIVE || state == STATE_COMPASS_LOCK) {
+      if ((now - tLastMotion) >= IDLE_TIMEOUT_MS) {
+        compassMode = false;
+        setState(STATE_SLEEP);
+        return;
+      }
+      setState(compassMode ? STATE_COMPASS_LOCK : STATE_ACTIVE);
+    } else if (state == STATE_BOOT) {
+      setState(STATE_ACTIVE);
+    }
+  }
+
+public:
+  void begin(unsigned long now) {
+    pinMode(BUTTON_PIN, INPUT_PULLUP);
+    lastRawBtn = digitalRead(BUTTON_PIN);
+    stableBtn = lastRawBtn;
+    tLastMotion = now;
+    setState(STATE_BOOT);
+  }
+
+  void update(unsigned long now, PowerModule& pwr, ImuModule& imu) {
+    updateButton(now, imu, pwr.getVoltage());
+    selectState(now, pwr, imu);
+    imu.setCompassEnabled(state == STATE_COMPASS_LOCK);
+  }
+
+  CaneState getState() const { return state; }
+  bool isBeaconActive() const { return beaconActive; }
+  bool isSosCountdownActive() const { return sosCountdownActive; }
+  bool isSosSent() const { return sosSentFlag; }
+};
+
+// =====================================================
+// 9. INSTANCIAS GLOBAIS
+// =====================================================
+PowerModule powerMod;
+ImuModule imuMod;
+UltrasonicModule ultraMod;
+ActuatorModule actuatorMod;
+StateManager stateMgr;
+
+void setup() {
+  Serial.begin(115200);
+  unsigned long now = millis();
+
+  powerMod.begin();
+  actuatorMod.begin();
+  SensorFront.begin(SENSOR_BAUD, SERIAL_8N1, FRONT_RX, FRONT_TX);
+  SensorTop.begin(SENSOR_BAUD, SERIAL_8N1, TOP_RX, TOP_TX);
+
+  if (!imuMod.begin()) {
+    Serial.println("[WARN] BNO085 nao encontrado");
+  }
+
+  stateMgr.begin(now);
+}
+
+void loop() {
+  unsigned long now = millis();
+
+  powerMod.update(now);
+  ultraMod.update(now);
+
+  CaneState st = stateMgr.getState();
+  bool monitorDrop = (st == STATE_ACTIVE || st == STATE_COMPASS_LOCK);
+  bool checkPickup = (st == STATE_DROPPED || st == STATE_POSSIBLE_FALL);
+
+  imuMod.update(now, monitorDrop, checkPickup);
+  stateMgr.update(now, powerMod, imuMod);
+
+  st = stateMgr.getState();
+
+  if (stateMgr.isSosCountdownActive()) {
+    actuatorMod.setSystemMsg(SYS_SOS_COUNTDOWN, now);
+  } else if (powerMod.isLowBattery()) {
+    actuatorMod.setSystemMsg(SYS_LOW_BATTERY, now);
+  } else if (ultraMod.hasSensorError() && (st == STATE_ACTIVE || st == STATE_COMPASS_LOCK)) {
+    actuatorMod.setSystemMsg(SYS_SENSOR_ERROR, now);
+  } else {
+    actuatorMod.setSystemMsg(SYS_NONE, now);
+  }
+
+  actuatorMod.update(
+    now,
+    st,
+    ultraMod.getFrontAlert(),
+    ultraMod.getTopAlert(),
+    imuMod.getTurnDir(),
+    imuMod.getTurnIntensity(),
+    stateMgr.isBeaconActive()
+  );
+}
