@@ -1,0 +1,38 @@
+Aqui tens como testar cada um dos códigos individuais no ESP32-S3 (com monitor Serial a 115200 baud), passo a passo:
+•	code_state_manager.txt
+o	Ligação: botão no GPIO2 para GND (usa INPUT_PULLUP interno) e Serial Monitor a 115200. 
+o	Como testar: faz um toque rápido (verifica Pedido: nivel da bateria), dois toques rápidos dentro de 350 ms 
+(Pedido: descricao do ambiente), mantém premido >= 1 s (Pedido: alternar Compass Lock), mantém premido >= 3 s 
+(inicia contagem SOS de 5 s; carrega outra vez antes de acabar para testar Contagem SOS cancelada, ou deixa esgotar para ver SOS enviado).
+Podes também chamar setCaneFallen(true) num teste rápido e carregar no botão para confirmar Parar sinalizador acustico da cana. 
+•	code_power_manager.txt
+o	Ligação: tensão da bateria no GPIO1 (ADC1, divisor 100 kΩ / 100 kΩ) e deteção de 5 V no GPIO38 (divisor 100 kΩ / 200 kΩ). 
+o	Como testar: varia a tensão na entrada de bateria (com fonte de laboratório ou célula em descarga) e observa a cada 2 s no Serial a tensão
+lida, a percentagem e a mudança de estado (NORMAL, BATERIA FRACA em <= 3,30 V, BATERIA CRITICA em <= 3,10 V, DESLIGAMENTO NECESSARIO em <= 3,00 V).
+Aplica sinal HIGH (~3,33 V após divisor) no GPIO38 durante > 500 ms para confirmar A CARREGAR com prioridade sobre os restantes estados. 
+•	code_haptic_manager.txt
+o	Ligação: motores nos pinos GPIO4 (frontal), GPIO5 (superior), GPIO6 (esquerdo) e GPIO7 (direito) através dos MOSFETs/drivers. 
+o	Como testar: como o loop() deste ficheiro deixa os alertas a NONE por omissão, chama no código de teste haptic.setObstacleAlerts(...), 
+haptic.setCompass(...) e haptic.setSystemMessage(...). Testa um obstáculo de cada vez para confirmar 1, 2,5, 5 pulsos/s e vibração contínua; 
+ativa ambos (front + top) para verificar a alternância de 100 ms; ativa o Compass Lock com e sem obstáculo para confirmar a redução de 
+intensidade (0.25f) e a prioridade do obstáculo. 
+•	code_deteçao_queda.txt
+o	Ligação: BNO085 em SPI (SCK=12, MOSI=11, MISO=13, CS=10, INT=9, RST=8, WAKE=47) e buzzer no GPIO3. 
+o	Como testar: verifica primeiro no Serial se o BNO085 inicializa sem erro. Simula uma queda (movimento rápido para baixo seguido de 
+paragem/impacto e pousar na horizontal sem mexer): confirma as etapas QUEDA LIVRE, IMPACTO DETETADO, CANA CAIDA CONFIRMADA 
+(com buzzer intermitente e evento cane_dropped), e deixa imóvel por 45 s para validar POSSIVEL QUEDA DO UTILIZADOR (possible_user_fall).
+Coloca a cana na vertical para testar a recuperação (cane_recovered / fall_recovered). 
+•	code_deteçao_obstaculos.txt
+o	Ligação: sensor frontal em UART1 (RX=17, TX=18) e sensor superior em UART2 (RX=15, TX=16) a 9600 baud. 
+o	Como testar: aproxima um alvo plano (ex. parede ou cartão largo) a distâncias conhecidas (> 2,5 m, ~2,0 m, ~1,1 m, ~0,6 m, < 0,4 m no frontal;
+e faixas equivalentes até 1,5 m no superior) e lê o Serial a cada 500 ms. Confirma Estado: OK, distância filtrada coerente, incremento de Frames
+validas e os níveis ALERTA BAIXO/MEDIO/ELEVADO/CRITICO. Desliga um sensor para verificar SENSOR_TIMEOUT_MS e a passagem para ERRO. 
+•	code_compasslock.txt
+o	Ligação: apenas cabo USB/Serial (não exige hardware externo neste teste).
+o	Como testar: corre o código tal como está e observa no Serial a referência inicial (90°), o desvio simulado de +5°/s, a zona neutra 
+(<= 3° sem correção), a direção (ESQUERDA ou DIREITA) e o aumento da intensidade até 30° de erro. Para testar a suspensão, altera 
+temporariamente simulatedAccuracy para < 2 no código de teste e confirma a mudança de estado para SUSPENSO com intensidade 0%.
+
+
+
+
