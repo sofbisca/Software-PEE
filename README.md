@@ -1,9 +1,4 @@
-# RUMO – Ligação BLE cana ↔ app (versão 1)
-
-**De acordo com:** D2.a final 
-> **Estado (12/12/2026):** código final escrito, **ainda não compilado nem testado** 
-> Os pontos marcados **CHECK** confirmam-se na bancada.
-
+# RUMO 
 ## Pastas
 
 | Pasta | O quê | Para quem |
