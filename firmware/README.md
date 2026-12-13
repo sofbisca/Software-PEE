@@ -1,9 +1,11 @@
-# Firmware 
+# BLE
 
-**BLE**
+** ble_teste ** - apenas para testar ligação entre app e esp 
+** cana_final ** - junta o BLE ao código dos sensores, motores e botão
+** components ** - código da ligação BLE entre a cana e a app presente num 
+componente ESP-IDF à parte para haver uma só cópia, usada pelos dois projetos de firmware.
 
-ble_link - primeiro esqueleto, ainda não testado, pode ser utilizado como base
 
-**Sensors**
+# Sensores, motores e botão
 
-sensors, imu, haptics, buttons, power ... por fazer - criar pasta e  adicionar ficheiros
+**sensores** - código com integração de todos os sensores, motores e botão, com leitura de atividades
