@@ -4,6 +4,8 @@
 | Pasta | O quê | Para quê |
 |---|---|---|
 | `PROTOCOLO_BLE.md` | **A especificação** (UUIDs, bytes, tempos, regras). Fonte única de verdade. | info para todos |
+| `firmware` | **A especificação** (UUIDs, bytes, tempos, regras). Fonte única de verdade. | info para todos |
+
 | `firmware/components/rumo_ble/` | Módulo BLE da cana (ESP-IDF + NimBLE, C) | utilização para código firmware final, não editar |
 | `firmware/ble_teste/` | Projeto ESP-IDF para testar só o BLE com a placa e o nRF Connect | edição e utilização firmaware |
 | `firmware/cana_final/` | Projeto final: código Arduino do Bernardo + BLE | edição e utilização firmaware |
