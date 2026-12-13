@@ -1,0 +1,8 @@
+Esta pasta tem o módulo rumo_ble, que é o código da ligação Bluetooth Low Energy entre a cana e a app. 
+Trata do emparelhamento seguro, do envio de alertas (SOS, possível queda, bateria fraca) 
+com confirmação de receção, da fila de eventos quando a ligação falha e da receção de comandos e configurações vindos da app.
+
+O código está num componente ESP-IDF à parte para haver uma só cópia, usada pelos dois projetos de firmware.
+O ble_teste serve para testar a ligação sozinha. O cana_final junta o BLE ao código dos sensores, motores e botão. 
+Assim, uma correção feita aqui vale para os dois. Além disso, cada um trabalha na sua parte: 
+quem escreve o firmware da cana não precisa de saber como o BLE funciona por dentro, só tem de chamar as funções do rumo_ble.h.
