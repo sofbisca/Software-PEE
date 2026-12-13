@@ -4,8 +4,6 @@
 Se o firmware e a app discordarem, vale este documento. Qualquer alteração tem de ser feita aqui primeiro
 e depois nos dois lados
 
-Base: D2.a (secções 5.2.6, 5.4, 6.2, 8.4) e D3.a (Tabela 3.3, linha "Cane–phone link").
-
 | Item | Valor |
 |---|---|
 | Versão do módulo BLE do firmware | 1.0.0 |
