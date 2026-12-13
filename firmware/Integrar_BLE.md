@@ -1,9 +1,5 @@
 # Integrar o BLE no firmware da cana (para o Bernardo)
 
-> Estado: **código escrito, ainda não compilado** (não havia ESP-IDF nem
-> núcleo ESP32 no PC onde foi escrito). As linhas marcadas **CHECK** têm de
-> ser confirmadas na bancada.
-
 ## 0. O que está nesta pasta
 
 ```
