@@ -1,14 +1,13 @@
-# Protocolo BLE RUMO, versão 1
+# Protocolo BLE RUMO
 
 **Documento de referência único** para a ligação entre a bengala (firmware) e a app do utilizador.
 Se o firmware e a app discordarem, vale este documento. Qualquer alteração tem de ser feita aqui primeiro
-e depois nos dois lados (`firmware/components/rumo_ble/include/rumo_protocol.h` e `app/lib/rumo_ble/rumo_protocol.dart`).
+e depois nos dois lados
 
 Base: D2.a (secções 5.2.6, 5.4, 6.2, 8.4) e D3.a (Tabela 3.3, linha "Cane–phone link").
 
 | Item | Valor |
 |---|---|
-| Versão do protocolo | 1 |
 | Versão do módulo BLE do firmware | 1.0.0 |
 | Papel da bengala | Periférico BLE (servidor GATT), 1 ligação de cada vez |
 | Papel do telemóvel | Central (cliente GATT) |
