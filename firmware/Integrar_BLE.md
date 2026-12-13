@@ -1,21 +1,4 @@
-# Integrar o BLE no firmware da cana (para o Bernardo)
-
-## 0. O que está nesta pasta
-
-```
-firmware/
-├── components/rumo_ble/          ← módulo BLE (final; não é para mexer)
-│   ├── include/rumo_protocol.h   ← UUIDs, códigos e formatos dos bytes
-│   ├── include/rumo_ble.h        ← as funções que o firmware chama
-│   └── rumo_ble.c                ← NimBLE: emparelhamento, eventos, ACK, fila em flash
-├── ble_teste/                    ← projeto ESP-IDF só para testar o BLE (placa + nRF Connect)
-└── cana_final/                   ← projeto onde entra o código do Bernardo
-    ├── main/main.cpp             ← PLACEHOLDER: substituir pelo "código final"
-    ├── main/rumo_ble_glue.h      ← CaneState→estado BLE, tensão→%, mm→cm
-    ├── main/idf_component.yml    ← traz o núcleo Arduino como componente
-    ├── components/Adafruit_*     ← onde copiar as bibliotecas Adafruit
-    └── sdkconfig.defaults
-```
+# Integrar o BLE no firmware da cana 
 
 O módulo BLE é **C puro com `extern "C"`**: funciona tanto em código ESP-IDF
 como no código Arduino (.cpp) do Bernardo.
