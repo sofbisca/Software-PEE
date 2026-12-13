@@ -1,6 +1,5 @@
 # Integrar a ligação à cana na app do utilizador 
 
-
 A ideia é **não mexer na lógica que já existe**. A app já tem: envio do SOS
 para o Firestore com SMS de recurso, TTS em português, ecrã "Está bem?" da
 queda, descrição da cena e botões de simulação. O `RumoCaneController`
