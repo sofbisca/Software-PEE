@@ -1,24 +1,16 @@
 # RUMO 
 ## Pastas
 
-| Pasta | O quê | Para quem |
+| Pasta | O quê | Para quê |
 |---|---|---|
-| `PROTOCOLO_BLE.md` | **A especificação** (UUIDs, bytes, tempos, regras). Fonte única de verdade. | todos |
-| `firmware/components/rumo_ble/` | Módulo BLE da cana (ESP-IDF + NimBLE, C) | Bernardo (usa, não mexe) |
-| `firmware/ble_teste/` | Projeto ESP-IDF para testar só o BLE com a placa e o nRF Connect | Sofia |
-| `firmware/cana_final/` | Projeto final: código Arduino do Bernardo + BLE | Bernardo |
-| `firmware/INTEGRACAO_FIRMWARE.md` | Como juntar + lista de problemas no código do Bernardo | Bernardo |
-| `app/lib/rumo_ble/` | Módulo Flutter (flutter_blue_plus) | Gustavo |
-| `app/INTEGRACAO_APP.md` | Como juntar à app atual | Gustavo |
+| `PROTOCOLO_BLE.md` | **A especificação** (UUIDs, bytes, tempos, regras). Fonte única de verdade. | info para todos |
+| `firmware/components/rumo_ble/` | Módulo BLE da cana (ESP-IDF + NimBLE, C) | utilização para código firmware final, não editar |
+| `firmware/ble_teste/` | Projeto ESP-IDF para testar só o BLE com a placa e o nRF Connect | edição e utilização firmaware |
+| `firmware/cana_final/` | Projeto final: código Arduino do Bernardo + BLE | edição e utilização firmaware |
+| `firmware/INTEGRACAO_FIRMWARE.md` | Como juntar + lista de problemas no código do Bernardo | fazer integração BLE no firmware |
+| `app/lib/rumo_ble/` | Módulo Flutter (flutter_blue_plus) | edição e utilzação para app |
+| `app/INTEGRACAO_APP.md` | Como juntar à app atual | fazer integração BLE na app |
 
-## Equipa de software
-
-| Parte | Quem |
-|---|---|
-| Firmware da cana (sensores, hápticos, estados, energia) | Bernardo Lopes |
-| Ligação BLE cana ↔ app | Sofia Veiga |
-| App do utilizador (Flutter, Android primeiro) | Gustavo Jesus |
-| Web app dos cuidadores + Firebase | Marco Soares |
 
 ## Resumo do protocolo (detalhes em `PROTOCOLO_BLE.md`)
 
@@ -54,3 +46,13 @@ nada é lido nem enviado sem a ligação estar cifrada.
 | 11 | Subscrever Sensor data | 4 notificações/s; parar ao cancelar | D3.a 3.3 |
 | 12 | Ecrã do telemóvel desligado 30 min | ligação mantém-se (foreground service) | NFR-04 |
 | 13 | Medir alcance em corredor | ≥ 10 m | KPI 8.4 |
+
+
+## Equipa de software
+
+| Parte | Quem |
+|---|---|
+| Firmware da cana (sensores, hápticos, estados, energia) | Bernardo Lopes |
+| Ligação BLE cana ↔ app | Sofia Veiga |
+| App do utilizador (Flutter, Android primeiro) | Gustavo Jesus |
+| Web app dos cuidadores + Firebase | Marco Soares |
