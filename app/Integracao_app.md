@@ -1,21 +1,5 @@
 # Integrar a ligação à cana na app do utilizador 
 
-> Estado: **código escrito, ainda não compilado** 
-> Primeiro passo: `flutter test` aos formatos 
-
-## 0. O que está nesta pasta
-
-```
-app/
-├── lib/rumo_ble/
-│   ├── rumo_ble.dart              ← importar só este
-│   ├── rumo_uuids.dart            ← UUIDs (iguais aos do firmware)
-│   ├── rumo_protocol.dart         ← formatos dos bytes (Status, Eventos, Config, Comandos, Sensor)
-│   ├── rumo_cane_link.dart        ← BLE: procurar, emparelhar, ligar, religar, ACK, repetidos
-│   └── rumo_cane_controller.dart  ← liga os eventos da cana às funções que a app JÁ tem
-├── test/rumo_protocol_test.dart   ← testes dos bytes (sem telemóvel nem cana)
-└── exemplo_integracao.dart        ← mini-app de teste (botões + registo)
-```
 
 A ideia é **não mexer na lógica que já existe**. A app já tem: envio do SOS
 para o Firestore com SMS de recurso, TTS em português, ecrã "Está bem?" da
