@@ -1,6 +1,6 @@
 # Pasta `cana_final`
 
-O `cana_final` é o **projeto do firmware final da cana**. Junta o código Arduino do Bernardo (sensores, motores, botão, bateria, estados) com o módulo BLE partilhado `../components/rumo_ble`. O Arduino corre como componente do ESP-IDF, por isso o código do Bernardo continua a usar `setup()`, `loop()` e as bibliotecas Arduino sem ser reescrito. Os passos da junção estão em `../INTEGRACAO_FIRMWARE.md`.
+O `cana_final` é o **projeto do firmware final da cana**. Junta o código Arduino do Bernardo (sensores, motores, botão, bateria, estados) com o módulo BLE partilhado `../components/rumo_ble`. O Arduino corre como componente do ESP-IDF, por isso o código do Bernardo continua a usar `setup()`, `loop()` e as bibliotecas Arduino sem ser reescrito. Os passos da junção estão em `../Integrar_BLE.md`.
 
 ## `CMakeLists.txt` (nesta pasta)
 
