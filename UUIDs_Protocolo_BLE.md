@@ -12,7 +12,7 @@ e depois nos dois lados
 | Segurança | LE Secure Connections, "Just Works", com bonding; 1 só telemóvel emparelhado |
 | Nome anunciado | `RUMO-XXXX` (últimos 4 dígitos hex do endereço BLE), na scan response |
 
-## 1. UUIDs (definitivos)
+## 1. UUIDs 
 
 UUID base gerado aleatoriamente: `b0ebNNNN-0c18-4514-99cd-d3f76b34718f`, onde `NNNN` identifica cada elemento.
 
