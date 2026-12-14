@@ -6,7 +6,7 @@ como no código Arduino (.cpp) do Bernardo.
 ## 1. Como as duas partes se ligam
 
 ```
- código do Bernardo (Arduino, loop)          módulo rumo_ble (tarefa NimBLE)
+ código do firmware (Arduino, loop)          módulo rumo_ble (tarefa NimBLE)
  ───────────────────────────────────         ───────────────────────────────
  rumo_ble_init()                    ───────▶ arranca BLE, lê bonds/config/fila
  rumo_ble_set_status(%, carga, estado) ────▶ Status (notifica só se mudou)
@@ -45,15 +45,15 @@ tarefas a mexer nas mesmas variáveis.
    - gerar eventos sem ligação, reiniciar a placa, voltar a ligar → os eventos
      chegam com idade `FF FF`.
 
-## 3. Passo 2 – juntar ao código do Bernardo
+## 3. Passo 2 – juntar ao código do firmware
 
 ### 3.1 Porquê "Arduino como componente do ESP-IDF"
 
-O código do Bernardo usa `Arduino.h`, `HardwareSerial`, `ledcAttach` e
+O código do firmware usa `Arduino.h`, `HardwareSerial`, `ledcAttach` e
 `Adafruit_BNO08x`. Com o núcleo Arduino **como componente** do ESP-IDF,
 esse código compila **sem ser reescrito**: `setup()` e `loop()` continuam a
 existir, e ao lado corre o NimBLE do ESP-IDF, que é o que o relatório indica
-(ESP-IDF + FreeRTOS + NimBLE). Mais tarde o Bernardo pode passar módulo a
+(ESP-IDF + FreeRTOS + NimBLE). Mais tarde pode-se passar módulo a
 módulo para ESP-IDF puro sem tocar no BLE.
 
 Alternativa, se o passo 3.2 der problemas: PlatformIO com
@@ -299,7 +299,7 @@ e sem carregador: `rumo_ble_shutdown();`, desligar motores, sensores
 (`SENSOR_PWR_EN` a HIGH) e entrar em deep sleep acordando pelo GPIO21
 (carregador). **A fazer pelo Bernardo** (parte de energia).
 
-## 4. Coisas que faltam ou não batem certo no código do Bernardo
+## 4. Coisas que faltam ou não batem certo no código de firmware
 
 Encontradas ao ler o `código final.txt` (12/12) contra o D2.a / D3.a:
 
