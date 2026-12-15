@@ -1,8 +1,7 @@
 /*
- * RUMO cane <-> phone BLE link, cane side (ESP-IDF v5.x, NimBLE).
- * Protocol version 1: software_example_code/PROTOCOLO_BLE.md
+ * RUMO cane <-> phone BLE link, cane side (ESP)
  *
- * What this module guarantees (D2.a 5.2.6, 5.4, 8.4):
+ * What this module guarantees 
  *   - only one bonded phone; new phones only inside the 60 s pairing window;
  *     a connection that is not encrypted within 10 s is dropped (NFR-07);
  *   - nothing is read, written or sent before the link is encrypted;
@@ -14,7 +13,7 @@
  *   - SOS escalation deadline from the app: if no "help on the way" arrives
  *     in time, the firmware is told to sound the siren (FR-A11).
  *
- * Lines marked CHECK must be confirmed on the bench (see firmware/README.md).
+ * Lines marked CHECK must be confirmed on the bench
  */
 #include <stdio.h>
 #include <string.h>
