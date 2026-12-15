@@ -1,0 +1,216 @@
+const int HAPTIC_NONE     = 0;
+const int HAPTIC_LOW      = 1;
+const int HAPTIC_MEDIUM   = 2;
+const int HAPTIC_HIGH     = 3;
+const int HAPTIC_CRITICAL = 4;
+
+const int HAPTIC_NO_TURN    = 0;
+const int HAPTIC_TURN_LEFT  = 1;
+const int HAPTIC_TURN_RIGHT = 2;
+
+const int HAPTIC_MSG_NONE         = 0;
+const int HAPTIC_MSG_LINK_LOST    = 1;
+const int HAPTIC_MSG_LOW_BATTERY  = 2;
+const int HAPTIC_MSG_SENSOR_ERROR = 3;
+const int HAPTIC_MSG_SOS          = 4;
+
+const int MOTOR_FRONT = 3;
+const int MOTOR_TOP   = 5;
+const int MOTOR_LEFT  = 6;
+const int MOTOR_RIGHT = 9;
+
+const int MAX_DUTY = 180;
+const float COMPASS_REDUCED_FACTOR = 0.25;
+const unsigned long PULSE_DURATION = 100;
+const unsigned long INTERLEAVE_TIME = 100;
+
+int frontAlert = HAPTIC_NONE;
+int topAlert   = HAPTIC_NONE;
+int compassDirection = HAPTIC_NO_TURN;
+int compassIntensity = 0;
+int systemMessage = HAPTIC_MSG_NONE;
+
+unsigned long lastInterleave = 0;
+unsigned long messageStartTime = 0;
+bool interleaveFront = true;
+
+unsigned long lastStep = 0;
+int stepIndex = 0;
+
+int calculateDuty(int intensity) {
+  if (intensity < 0) intensity = 0;
+  if (intensity > 100) intensity = 100;
+  return (intensity * MAX_DUTY) / 100;
+}
+
+void setMotor(int pin, int intensity) {
+  analogWrite(pin, calculateDuty(intensity));
+}
+
+void stopAllMotors() {
+  analogWrite(MOTOR_FRONT, 0);
+  analogWrite(MOTOR_TOP, 0);
+  analogWrite(MOTOR_LEFT, 0);
+  analogWrite(MOTOR_RIGHT, 0);
+}
+
+unsigned long getPulsePeriod(int level) {
+  if (level == HAPTIC_LOW)    return 1000;
+  if (level == HAPTIC_MEDIUM) return 400;
+  if (level == HAPTIC_HIGH)   return 200;
+  return 0;
+}
+
+bool isObstaclePulseActive(int level, unsigned long currentTime) {
+  if (level == HAPTIC_NONE) return false;
+  if (level == HAPTIC_CRITICAL) return true;
+  unsigned long period = getPulsePeriod(level);
+  if (period == 0) return false;
+  return (currentTime % period) < PULSE_DURATION;
+}
+
+int getObstacleIntensity(int level) {
+  if (level == HAPTIC_LOW)      return 45;
+  if (level == HAPTIC_MEDIUM)   return 60;
+  if (level == HAPTIC_HIGH)     return 80;
+  if (level == HAPTIC_CRITICAL) return 100;
+  return 0;
+}
+
+void updateObstacleMotors(unsigned long currentTime) {
+  bool frontActive = (frontAlert != HAPTIC_NONE);
+  bool topActive   = (topAlert != HAPTIC_NONE);
+  bool frontPulse  = isObstaclePulseActive(frontAlert, currentTime);
+  bool topPulse    = isObstaclePulseActive(topAlert, currentTime);
+
+  if (frontActive && topActive) {
+    if (currentTime - lastInterleave >= INTERLEAVE_TIME) {
+      lastInterleave = currentTime;
+      interleaveFront = !interleaveFront;
+    }
+    if (interleaveFront) {
+      setMotor(MOTOR_FRONT, frontPulse ? getObstacleIntensity(frontAlert) : 0);
+      setMotor(MOTOR_TOP, 0);
+    } else {
+      setMotor(MOTOR_FRONT, 0);
+      setMotor(MOTOR_TOP, topPulse ? getObstacleIntensity(topAlert) : 0);
+    }
+  } else if (frontActive) {
+    setMotor(MOTOR_FRONT, frontPulse ? getObstacleIntensity(frontAlert) : 0);
+    setMotor(MOTOR_TOP, 0);
+  } else if (topActive) {
+    setMotor(MOTOR_FRONT, 0);
+    setMotor(MOTOR_TOP, topPulse ? getObstacleIntensity(topAlert) : 0);
+  } else {
+    setMotor(MOTOR_FRONT, 0);
+    setMotor(MOTOR_TOP, 0);
+  }
+}
+
+void updateCompassMotors(bool obstaclePresent) {
+  int intensity = compassIntensity;
+  if (obstaclePresent) {
+    intensity = (int)(intensity * COMPASS_REDUCED_FACTOR);
+  }
+  if (compassDirection == HAPTIC_TURN_LEFT) {
+    setMotor(MOTOR_LEFT, intensity);
+    setMotor(MOTOR_RIGHT, 0);
+  } else if (compassDirection == HAPTIC_TURN_RIGHT) {
+    setMotor(MOTOR_LEFT, 0);
+    setMotor(MOTOR_RIGHT, intensity);
+  } else {
+    setMotor(MOTOR_LEFT, 0);
+    setMotor(MOTOR_RIGHT, 0);
+  }
+}
+
+void updateSystemMessage(unsigned long currentTime) {
+  unsigned long elapsed = currentTime - messageStartTime;
+  bool pulse = false;
+
+  if (systemMessage == HAPTIC_MSG_LINK_LOST) {
+    pulse = (elapsed % 1200 < 150) || (elapsed % 1200 >= 300 && elapsed % 1200 < 450);
+  } else if (systemMessage == HAPTIC_MSG_LOW_BATTERY) {
+    pulse = (elapsed % 2000 < 500);
+  } else if (systemMessage == HAPTIC_MSG_SENSOR_ERROR) {
+    pulse = (elapsed % 1500 < 120) ||
+            (elapsed % 1500 >= 250 && elapsed % 1500 < 370) ||
+            (elapsed % 1500 >= 500 && elapsed % 1500 < 620);
+  } else if (systemMessage == HAPTIC_MSG_SOS) {
+    pulse = (elapsed % 300 < 150);
+  }
+
+  int intensity = pulse ? 75 : 0;
+  setMotor(MOTOR_FRONT, intensity);
+  setMotor(MOTOR_TOP, intensity);
+  setMotor(MOTOR_LEFT, intensity);
+  setMotor(MOTOR_RIGHT, intensity);
+}
+
+void updateHaptic() {
+  unsigned long currentTime = millis();
+  bool obstaclePresent = (frontAlert != HAPTIC_NONE) || (topAlert != HAPTIC_NONE);
+
+  if (obstaclePresent) {
+    updateObstacleMotors(currentTime);
+    updateCompassMotors(true);
+    return;
+  }
+
+  if (systemMessage != HAPTIC_MSG_NONE) {
+    updateSystemMessage(currentTime);
+    return;
+  }
+
+  updateCompassMotors(false);
+  setMotor(MOTOR_FRONT, 0);
+  setMotor(MOTOR_TOP, 0);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(MOTOR_FRONT, OUTPUT);
+  pinMode(MOTOR_TOP, OUTPUT);
+  pinMode(MOTOR_LEFT, OUTPUT);
+  pinMode(MOTOR_RIGHT, OUTPUT);
+  stopAllMotors();
+  Serial.println("HapticManager (Tinkercad) iniciado.");
+}
+
+void loop() {
+  unsigned long now = millis();
+
+  if (now - lastStep >= 4000) {
+    lastStep = now;
+    stepIndex = (stepIndex + 1) % 4;
+
+    if (stepIndex == 0) {
+      Serial.println("Passo 1: Obstaculo frontal medio (pino 3)");
+      systemMessage = HAPTIC_MSG_NONE;
+      compassDirection = HAPTIC_NO_TURN;
+      compassIntensity = 0;
+      frontAlert = HAPTIC_MEDIUM;
+      topAlert = HAPTIC_NONE;
+    } else if (stepIndex == 1) {
+      Serial.println("Passo 2: Frontal + Superior alternados 100ms (pinos 3 e 5)");
+      frontAlert = HAPTIC_HIGH;
+      topAlert = HAPTIC_MEDIUM;
+    } else if (stepIndex == 2) {
+      Serial.println("Passo 3: Compass Lock Esquerda (pino 6) com obstaculo");
+      frontAlert = HAPTIC_LOW;
+      topAlert = HAPTIC_NONE;
+      compassDirection = HAPTIC_TURN_LEFT;
+      compassIntensity = 80;
+    } else if (stepIndex == 3) {
+      Serial.println("Passo 4: Mensagem de sistema SOS nos 4 pinos");
+      frontAlert = HAPTIC_NONE;
+      topAlert = HAPTIC_NONE;
+      compassDirection = HAPTIC_NO_TURN;
+      compassIntensity = 0;
+      systemMessage = HAPTIC_MSG_SOS;
+      messageStartTime = now;
+    }
+  }
+
+  updateHaptic();
+}
