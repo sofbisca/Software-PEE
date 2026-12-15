@@ -1,4 +1,4 @@
-Esta pasta tem o módulo rumo_ble, que é o código da ligação Bluetooth Low Energy entre a cana e a app. 
+Esta pasta tem o módulo rumo_ble, que é APENAS o código da ligação Bluetooth Low Energy entre a cana e a app. 
 Trata do emparelhamento seguro, do envio de alertas (SOS, possível queda, bateria fraca) 
 com confirmação de receção, da fila de eventos quando a ligação falha e da receção de comandos e configurações vindos da app.
 
