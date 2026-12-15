@@ -1,0 +1,164 @@
+const int POWER_NORMAL            = 0;
+const int POWER_LOW_BATTERY       = 1;
+const int POWER_CRITICAL_BATTERY  = 2;
+const int POWER_CHARGING          = 3;
+const int POWER_SHUTDOWN_REQUIRED = 4;
+
+const int BATTERY_PIN  = A0;
+const int CHARGING_PIN = 2;
+
+const unsigned long POWER_UPDATE_INTERVAL = 1000;
+const int BATTERY_SAMPLES = 10;
+
+const float SIM_MIN_VOLTAGE = 2.80;
+const float SIM_MAX_VOLTAGE = 4.30;
+
+const float BATTERY_LOW_VOLTAGE      = 3.30;
+const float BATTERY_CRITICAL_VOLTAGE = 3.10;
+const float BATTERY_SHUTDOWN_VOLTAGE = 3.00;
+
+const unsigned long CHARGING_DEBOUNCE_TIME = 500;
+
+float batteryVoltage = 0.0;
+int batteryPercentage = 0;
+int powerState = POWER_NORMAL;
+
+bool chargingDetected = false;
+bool shutdownRequested = false;
+
+unsigned long lastUpdate = 0;
+unsigned long lastPrint = 0;
+unsigned long chargingChangeTime = 0;
+bool previousChargingReading = false;
+
+float readSimulatedBatteryVoltage() {
+  long totalRaw = 0;
+  for (int i = 0; i < BATTERY_SAMPLES; i++) {
+    totalRaw += analogRead(BATTERY_PIN);
+    delay(2);
+  }
+  float avgRaw = (float)totalRaw / BATTERY_SAMPLES;
+  float ratio = avgRaw / 1023.0;
+  return SIM_MIN_VOLTAGE + ratio * (SIM_MAX_VOLTAGE - SIM_MIN_VOLTAGE);
+}
+
+int calculateBatteryPercentage(float voltage) {
+  if (voltage >= 4.20) return 100;
+  if (voltage <= 3.00) return 0;
+
+  if (voltage >= 4.10) {
+    return 90 + (int)((voltage - 4.10) * 100.0);
+  }
+  if (voltage >= 3.90) {
+    return 75 + (int)((voltage - 3.90) * 75.0);
+  }
+  if (voltage >= 3.70) {
+    return 50 + (int)((voltage - 3.70) * 125.0);
+  }
+  if (voltage >= 3.50) {
+    return 25 + (int)((voltage - 3.50) * 125.0);
+  }
+  if (voltage >= 3.30) {
+    return 10 + (int)((voltage - 3.30) * 75.0);
+  }
+  return (int)((voltage - 3.00) * 33.3);
+}
+
+bool readChargingInput() {
+  return (digitalRead(CHARGING_PIN) == LOW);
+}
+
+void updateChargingDetection(unsigned long now) {
+  bool currentReading = readChargingInput();
+  if (currentReading != previousChargingReading) {
+    previousChargingReading = currentReading;
+    chargingChangeTime = now;
+  }
+  if (now - chargingChangeTime >= CHARGING_DEBOUNCE_TIME) {
+    chargingDetected = currentReading;
+  }
+}
+
+void updatePowerState() {
+  if (chargingDetected) {
+    powerState = POWER_CHARGING;
+    shutdownRequested = false;
+    return;
+  }
+
+  if (batteryVoltage <= BATTERY_SHUTDOWN_VOLTAGE) {
+    powerState = POWER_SHUTDOWN_REQUIRED;
+    shutdownRequested = true;
+    return;
+  }
+
+  if (batteryVoltage <= BATTERY_CRITICAL_VOLTAGE) {
+    powerState = POWER_CRITICAL_BATTERY;
+    return;
+  }
+
+  if (batteryVoltage <= BATTERY_LOW_VOLTAGE) {
+    powerState = POWER_LOW_BATTERY;
+    return;
+  }
+
+  powerState = POWER_NORMAL;
+  shutdownRequested = false;
+}
+
+const char* getPowerStateText(int state) {
+  if (state == POWER_LOW_BATTERY)       return "BATERIA FRACA";
+  if (state == POWER_CRITICAL_BATTERY)  return "BATERIA CRITICA";
+  if (state == POWER_CHARGING)          return "A CARREGAR";
+  if (state == POWER_SHUTDOWN_REQUIRED) return "DESLIGAMENTO NECESSARIO";
+  return "NORMAL";
+}
+
+void printPowerStatus() {
+  Serial.println();
+  Serial.println("===== POWER MANAGER =====");
+  Serial.print("Tensao da bateria: ");
+  Serial.print(batteryVoltage, 2);
+  Serial.println(" V");
+
+  Serial.print("Bateria: ");
+  Serial.print(batteryPercentage);
+  Serial.println(" %");
+
+  Serial.print("Carregamento: ");
+  Serial.println(chargingDetected ? "ATIVO" : "INATIVO");
+
+  Serial.print("Estado: ");
+  Serial.println(getPowerStateText(powerState));
+
+  Serial.print("Desligar (mustShutdown): ");
+  Serial.println(shutdownRequested ? "SIM" : "NAO");
+  Serial.println("=========================");
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(CHARGING_PIN, INPUT_PULLUP);
+
+  previousChargingReading = readChargingInput();
+  chargingChangeTime = millis();
+
+  Serial.println("PowerManager (Tinkercad) iniciado.");
+}
+
+void loop() {
+  unsigned long now = millis();
+
+  if (now - lastUpdate >= POWER_UPDATE_INTERVAL) {
+    lastUpdate = now;
+    updateChargingDetection(now);
+    batteryVoltage = readSimulatedBatteryVoltage();
+    batteryPercentage = calculateBatteryPercentage(batteryVoltage);
+    updatePowerState();
+  }
+
+  if (now - lastPrint >= 2000) {
+    lastPrint = now;
+    printPowerStatus();
+  }
+}
