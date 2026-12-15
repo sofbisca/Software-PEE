@@ -1,0 +1,190 @@
+const int COMPASS_DISABLED  = 0;
+const int COMPASS_ACTIVE    = 1;
+const int COMPASS_SUSPENDED = 2;
+
+const int TURN_NONE  = 0;
+const int TURN_LEFT  = 1;
+const int TURN_RIGHT = 2;
+
+const int POT_HEADING_PIN  = A0;
+const int BTN_LOW_ACC_PIN  = 2;
+
+const float DEADBAND_DEGREES = 3.0;
+const float MAX_CORRECTION_DEGREES = 30.0;
+const unsigned long UPDATE_PERIOD_MS = 50;
+const int MIN_MAGNETIC_ACCURACY = 2;
+
+const float INITIAL_REFERENCE_HEADING = 90.0;
+
+int compassState = COMPASS_DISABLED;
+int turnDirection = TURN_NONE;
+float referenceHeading = 0.0;
+float currentHeading = 0.0;
+float headingError = 0.0;
+int intensity = 0;
+bool correctionRequired = false;
+bool magneticAccuracyOK = false;
+
+bool enabled = false;
+bool referenceCaptured = false;
+unsigned long lastUpdate = 0;
+unsigned long lastPrint = 0;
+
+float absFloat(float value) {
+  return (value < 0.0) ? -value : value;
+}
+
+float normalizeHeading(float heading) {
+  while (heading < 0.0) {
+    heading += 360.0;
+  }
+  while (heading >= 360.0) {
+    heading -= 360.0;
+  }
+  return heading;
+}
+
+float calculateAngularError(float reference, float current) {
+  float error = reference - current;
+  while (error > 180.0) {
+    error -= 360.0;
+  }
+  while (error < -180.0) {
+    error += 360.0;
+  }
+  return error;
+}
+
+void calculateCorrection() {
+  float error = headingError;
+
+  turnDirection = TURN_NONE;
+  intensity = 0;
+  correctionRequired = false;
+
+  if (absFloat(error) <= DEADBAND_DEGREES) {
+    return;
+  }
+
+  correctionRequired = true;
+
+  if (error > 0.0) {
+    turnDirection = TURN_LEFT;
+  } else {
+    turnDirection = TURN_RIGHT;
+  }
+
+  float absoluteError = absFloat(error);
+  float intensityFactor = absoluteError / MAX_CORRECTION_DEGREES;
+  if (intensityFactor > 1.0) {
+    intensityFactor = 1.0;
+  }
+
+  intensity = (int)(intensityFactor * 100.0);
+}
+
+void activateCompass(float refHeading) {
+  referenceHeading = normalizeHeading(refHeading);
+  referenceCaptured = true;
+  enabled = true;
+
+  compassState = COMPASS_ACTIVE;
+  turnDirection = TURN_NONE;
+  intensity = 0;
+  correctionRequired = false;
+}
+
+void updateCompass(float heading, int magneticAccuracy) {
+  unsigned long now = millis();
+  if (now - lastUpdate < UPDATE_PERIOD_MS) {
+    return;
+  }
+  lastUpdate = now;
+
+  if (!enabled || !referenceCaptured) {
+    return;
+  }
+
+  currentHeading = normalizeHeading(heading);
+  magneticAccuracyOK = (magneticAccuracy >= MIN_MAGNETIC_ACCURACY);
+
+  if (!magneticAccuracyOK) {
+    compassState = COMPASS_SUSPENDED;
+    turnDirection = TURN_NONE;
+    intensity = 0;
+    correctionRequired = false;
+    return;
+  }
+
+  compassState = COMPASS_ACTIVE;
+  headingError = calculateAngularError(referenceHeading, currentHeading);
+  calculateCorrection();
+}
+
+const char* getCompassStateText(int state) {
+  if (state == COMPASS_ACTIVE)    return "ATIVO";
+  if (state == COMPASS_SUSPENDED) return "SUSPENSO";
+  return "DESATIVADO";
+}
+
+const char* getTurnDirectionText(int dir) {
+  if (dir == TURN_LEFT)  return "ESQUERDA";
+  if (dir == TURN_RIGHT) return "DIREITA";
+  return "SEM CORRECAO";
+}
+
+void printCompassData() {
+  Serial.println("\n======= COMPASS LOCK =======");
+  Serial.print("Estado: ");
+  Serial.println(getCompassStateText(compassState));
+
+  Serial.print("Referencia: ");
+  Serial.print(referenceHeading, 1);
+  Serial.println(" graus");
+
+  Serial.print("Orientacao atual: ");
+  Serial.print(currentHeading, 1);
+  Serial.println(" graus");
+
+  Serial.print("Erro angular: ");
+  Serial.print(headingError, 1);
+  Serial.println(" graus");
+
+  Serial.print("Direcao de correcao: ");
+  Serial.println(getTurnDirectionText(turnDirection));
+
+  Serial.print("Intensidade: ");
+  Serial.print(intensity);
+  Serial.println("%");
+
+  Serial.print("Precisao magnetica: ");
+  Serial.println(magneticAccuracyOK ? "BOA" : "INSUFICIENTE");
+  Serial.println("============================");
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(BTN_LOW_ACC_PIN, INPUT_PULLUP);
+  delay(1000);
+
+  Serial.println("SMART CANE - COMPASS LOCK (TINKERCAD)");
+  activateCompass(INITIAL_REFERENCE_HEADING);
+  Serial.println("Compass Lock ativado. Referencia: 90.0 graus.");
+}
+
+void loop() {
+  unsigned long now = millis();
+
+  int rawPot = analogRead(POT_HEADING_PIN);
+  float simHeading = (rawPot / 1023.0) * 359.0;
+
+  bool lowAccuracyPressed = (digitalRead(BTN_LOW_ACC_PIN) == LOW);
+  int simAccuracy = lowAccuracyPressed ? 1 : 3;
+
+  updateCompass(simHeading, simAccuracy);
+
+  if (now - lastPrint >= 500) {
+    lastPrint = now;
+    printCompassData();
+  }
+}
