@@ -1,0 +1,181 @@
+enum SensorStatus { SENSOR_OK, SENSOR_ERROR };
+enum AlertLevel { ALERT_NONE, ALERT_LOW, ALERT_MEDIUM, ALERT_HIGH, ALERT_CRITICAL };
+
+struct SensorData {
+  int distanceRaw;
+  int distanceFiltered;
+  int samples[3];
+  int sampleIndex;
+  int sampleCount;
+  unsigned long lastValidFrame;
+  unsigned long validFrames;
+  SensorStatus status;
+  AlertLevel alert;
+  bool hasReceivedValidFrame;
+};
+
+int calculateMedian(SensorData &sensor);
+void pushSimulatedReading(SensorData &sensor, int distance);
+void monitorSensor(SensorData &sensor);
+AlertLevel calculateAlert(int distance, bool isFront);
+void updateObstacleDetection();
+const char* getAlertText(AlertLevel alert);
+void printSensorData(const char* name, SensorData &sensor);
+void printSystemData();
+
+const int POT_FRONT_PIN = A0;
+const int POT_TOP_PIN = A1;
+const int BTN_FRONT_ERR_PIN = 2;
+const int BTN_TOP_ERR_PIN = 3;
+const long DEBUG_BAUD = 115200;
+
+const int MIN_DISTANCE_MM = 200;
+const int MAX_DISTANCE_MM = 4500;
+const int FRONT_ALERT_LIMIT = 2500;
+const int TOP_ALERT_LIMIT = 1500;
+
+const unsigned long UPDATE_PERIOD_MS = 100;
+const unsigned long SENSOR_TIMEOUT_MS = 1000;
+const int FILTER_SIZE = 3;
+
+SensorData frontSensor;
+SensorData topSensor;
+
+unsigned long lastUpdate = 0;
+unsigned long lastDebug = 0;
+
+int calculateMedian(SensorData &sensor) {
+  int values[3];
+  for (int i = 0; i < sensor.sampleCount; i++) {
+    values[i] = sensor.samples[i];
+  }
+  for (int i = 0; i < sensor.sampleCount; i++) {
+    for (int j = i + 1; j < sensor.sampleCount; j++) {
+      if (values[j] < values[i]) {
+        int temp = values[i];
+        values[i] = values[j];
+        values[j] = temp;
+      }
+    }
+  }
+  return values[sensor.sampleCount / 2];
+}
+
+void pushSimulatedReading(SensorData &sensor, int distance) {
+  if (distance < MIN_DISTANCE_MM || distance > MAX_DISTANCE_MM) return;
+  sensor.distanceRaw = distance;
+  sensor.lastValidFrame = millis();
+  sensor.hasReceivedValidFrame = true;
+  sensor.validFrames++;
+
+  sensor.samples[sensor.sampleIndex] = distance;
+  sensor.sampleIndex = (sensor.sampleIndex + 1) % FILTER_SIZE;
+  if (sensor.sampleCount < FILTER_SIZE) sensor.sampleCount++;
+
+  sensor.distanceFiltered = calculateMedian(sensor);
+  sensor.status = SENSOR_OK;
+}
+
+void monitorSensor(SensorData &sensor) {
+  unsigned long currentTime = millis();
+  if (!sensor.hasReceivedValidFrame || (currentTime - sensor.lastValidFrame > SENSOR_TIMEOUT_MS)) {
+    sensor.status = SENSOR_ERROR;
+    sensor.alert = ALERT_NONE;
+  } else {
+    sensor.status = SENSOR_OK;
+  }
+}
+
+AlertLevel calculateAlert(int distance, bool isFront) {
+  if (isFront) {
+    if (distance > FRONT_ALERT_LIMIT) return ALERT_NONE;
+    if (distance > 1500) return ALERT_LOW;
+    if (distance > 800)  return ALERT_MEDIUM;
+    if (distance > 400)  return ALERT_HIGH;
+    return ALERT_CRITICAL;
+  } else {
+    if (distance > TOP_ALERT_LIMIT) return ALERT_NONE;
+    if (distance > 1000) return ALERT_LOW;
+    if (distance > 600)  return ALERT_MEDIUM;
+    if (distance > 300)  return ALERT_HIGH;
+    return ALERT_CRITICAL;
+  }
+}
+
+void updateObstacleDetection() {
+  monitorSensor(frontSensor);
+  monitorSensor(topSensor);
+  if (frontSensor.status == SENSOR_OK) {
+    frontSensor.alert = calculateAlert(frontSensor.distanceFiltered, true);
+  }
+  if (topSensor.status == SENSOR_OK) {
+    topSensor.alert = calculateAlert(topSensor.distanceFiltered, false);
+  }
+}
+
+const char* getAlertText(AlertLevel alert) {
+  switch (alert) {
+    case ALERT_NONE:     return "SEM OBSTACULO";
+    case ALERT_LOW:      return "ALERTA BAIXO";
+    case ALERT_MEDIUM:   return "ALERTA MEDIO";
+    case ALERT_HIGH:     return "ALERTA ELEVADO";
+    case ALERT_CRITICAL: return "ALERTA CRITICO";
+    default:             return "DESCONHECIDO";
+  }
+}
+
+void printSensorData(const char* name, SensorData &sensor) {
+  Serial.println("------------------------------");
+  Serial.println(name);
+  Serial.print("Estado: ");
+  Serial.println(sensor.status == SENSOR_OK ? "OK" : "ERRO");
+  if (sensor.status == SENSOR_OK) {
+    Serial.print("Dist. bruta: "); Serial.print(sensor.distanceRaw); Serial.println(" mm");
+    Serial.print("Dist. filtrada: "); Serial.print(sensor.distanceFiltered); Serial.println(" mm");
+    Serial.print("Alerta: "); Serial.println(getAlertText(sensor.alert));
+  }
+  Serial.print("Frames validas: "); Serial.println(sensor.validFrames);
+}
+
+void printSystemData() {
+  Serial.println("\n========== SMART CANE ==========");
+  printSensorData("SENSOR FRONTAL", frontSensor);
+  printSensorData("SENSOR SUPERIOR", topSensor);
+}
+
+void setup() {
+  Serial.begin(DEBUG_BAUD);
+  pinMode(BTN_FRONT_ERR_PIN, INPUT_PULLUP);
+  pinMode(BTN_TOP_ERR_PIN, INPUT_PULLUP);
+  Serial.println("SMART CANE - OBSTACLE DETECTION (TINKERCAD)");
+}
+
+void loop() {
+  unsigned long currentTime = millis();
+
+  if (currentTime - lastUpdate >= UPDATE_PERIOD_MS) {
+    lastUpdate = currentTime;
+
+    bool frontErr = (digitalRead(BTN_FRONT_ERR_PIN) == LOW);
+    bool topErr   = (digitalRead(BTN_TOP_ERR_PIN) == LOW);
+
+    if (!frontErr) {
+      float ratioF = analogRead(POT_FRONT_PIN) / 1023.0;
+      int distF = MIN_DISTANCE_MM + (int)(ratioF * (MAX_DISTANCE_MM - MIN_DISTANCE_MM));
+      pushSimulatedReading(frontSensor, distF);
+    }
+
+    if (!topErr) {
+      float ratioT = analogRead(POT_TOP_PIN) / 1023.0;
+      int distT = MIN_DISTANCE_MM + (int)(ratioT * (MAX_DISTANCE_MM - MIN_DISTANCE_MM));
+      pushSimulatedReading(topSensor, distT);
+    }
+
+    updateObstacleDetection();
+  }
+
+  if (currentTime - lastDebug >= 500) {
+    lastDebug = currentTime;
+    printSystemData();
+  }
+}
