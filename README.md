@@ -3,7 +3,7 @@
 
 | Pastas/ficheiros | O quê | 
 |---|---|
-| `PROTOCOLO_BLE.md` | **A especificação** (UUIDs, bytes, tempos, regras). Fonte única de verdade. | 
+| `UUIDs_PROTOCOLO_BLE.md` | **A especificação** (UUIDs, bytes, tempos, regras). Fonte única de verdade. | 
 | `firmware` | código firmware |  
 | `app` | código BLE da app |  
 
