@@ -1,0 +1,267 @@
+const int STATE_ACTIVE        = 0;
+const int STATE_COMPASS_LOCK  = 1;
+const int STATE_SUSPENDED     = 2;
+const int STATE_CHARGING      = 3;
+const int STATE_SOS_COUNTDOWN = 4;
+const int STATE_SHUTDOWN      = 5;
+
+const int BUTTON_PIN          = 2;
+const int BTN_CHARGING_PIN    = 3;
+const int BTN_FALLEN_PIN      = 4;
+
+const unsigned long DEBOUNCE_TIME      = 40;
+const unsigned long DOUBLE_PRESS_TIME  = 350;
+const unsigned long COMPASS_PRESS_TIME = 1000;
+const unsigned long SOS_PRESS_TIME     = 3000;
+const unsigned long SOS_COUNTDOWN_TIME = 5000;
+
+int currentState = STATE_ACTIVE;
+
+bool lastRawButtonState = HIGH;
+bool stableButtonState = HIGH;
+
+unsigned long lastDebounceTime = 0;
+unsigned long buttonPressTime = 0;
+bool buttonPressed = false;
+
+bool pendingSinglePress = false;
+bool secondPressCandidate = false;
+unsigned long singlePressDeadline = 0;
+
+bool compassEnabled = false;
+bool caneFallen = false;
+bool fallBeaconActive = false;
+
+bool charging = false;
+bool inactive = false;
+bool shutdownRequired = false;
+
+bool sosCountdownActive = false;
+bool sosAlreadyTriggered = false;
+unsigned long sosCountdownStart = 0;
+int lastDisplayedSecond = -1;
+
+const char* getStateName(int state) {
+  if (state == STATE_COMPASS_LOCK)  return "COMPASS LOCK";
+  if (state == STATE_SUSPENDED)     return "SUSPENSAO";
+  if (state == STATE_CHARGING)      return "CARREGAMENTO";
+  if (state == STATE_SOS_COUNTDOWN) return "CONTAGEM SOS";
+  if (state == STATE_SHUTDOWN)      return "ENCERRAMENTO";
+  return "ATIVO";
+}
+
+void onStateChanged(int newState) {
+  Serial.print("Novo estado: ");
+  Serial.println(getStateName(newState));
+}
+
+void changeState(int newState) {
+  if (newState == currentState) return;
+  currentState = newState;
+  onStateChanged(currentState);
+}
+
+void updateSystemState() {
+  if (sosCountdownActive) {
+    changeState(STATE_SOS_COUNTDOWN);
+  } else if (charging) {
+    changeState(STATE_CHARGING);
+  } else if (shutdownRequired) {
+    changeState(STATE_SHUTDOWN);
+  } else if (inactive) {
+    changeState(STATE_SUSPENDED);
+  } else if (compassEnabled) {
+    changeState(STATE_COMPASS_LOCK);
+  } else {
+    changeState(STATE_ACTIVE);
+  }
+}
+
+void executeShortPress() {
+  pendingSinglePress = false;
+  Serial.println("Pedido: nivel da bateria");
+}
+
+void executeDoublePress() {
+  pendingSinglePress = false;
+  secondPressCandidate = false;
+  Serial.println("Pedido: descricao do ambiente");
+}
+
+void executeCompassToggle() {
+  compassEnabled = !compassEnabled;
+  Serial.println("Pedido: alternar Compass Lock");
+  updateSystemState();
+}
+
+void startSOS() {
+  if (pendingSinglePress) {
+    executeShortPress();
+  }
+
+  secondPressCandidate = false;
+  sosCountdownActive = true;
+  sosAlreadyTriggered = true;
+  sosCountdownStart = millis();
+  lastDisplayedSecond = -1;
+
+  Serial.println("Contagem SOS: 5");
+  updateSystemState();
+}
+
+void cancelSOS() {
+  sosCountdownActive = false;
+  sosAlreadyTriggered = false;
+  Serial.println("Contagem SOS cancelada");
+  updateSystemState();
+}
+
+void updateSOS() {
+  if (!sosCountdownActive) return;
+
+  unsigned long elapsed = millis() - sosCountdownStart;
+
+  if (elapsed >= SOS_COUNTDOWN_TIME) {
+    sosCountdownActive = false;
+    Serial.println("SOS enviado para o modulo de comunicacao");
+    updateSystemState();
+    return;
+  }
+
+  int remainingSeconds = 5 - (int)(elapsed / 1000);
+  if (remainingSeconds != lastDisplayedSecond) {
+    lastDisplayedSecond = remainingSeconds;
+    Serial.print("Contagem SOS: ");
+    Serial.println(remainingSeconds);
+  }
+}
+
+void onButtonPressed() {
+  if (caneFallen && fallBeaconActive) {
+    fallBeaconActive = false;
+    Serial.println("Parar sinalizador acustico da cana");
+    return;
+  }
+
+  if (sosCountdownActive) {
+    cancelSOS();
+    return;
+  }
+
+  buttonPressed = true;
+  buttonPressTime = millis();
+  secondPressCandidate = pendingSinglePress;
+}
+
+void onButtonReleased() {
+  if (!buttonPressed) return;
+  buttonPressed = false;
+
+  unsigned long pressDuration = millis() - buttonPressTime;
+
+  if (sosAlreadyTriggered) {
+    sosAlreadyTriggered = false;
+    secondPressCandidate = false;
+    return;
+  }
+
+  if (pressDuration >= COMPASS_PRESS_TIME) {
+    if (pendingSinglePress) {
+      executeShortPress();
+    }
+    secondPressCandidate = false;
+    executeCompassToggle();
+    return;
+  }
+
+  if (secondPressCandidate) {
+    executeDoublePress();
+  } else {
+    pendingSinglePress = true;
+    singlePressDeadline = millis() + DOUBLE_PRESS_TIME;
+  }
+}
+
+void updateButton() {
+  bool rawState = digitalRead(BUTTON_PIN);
+
+  if (rawState != lastRawButtonState) {
+    lastDebounceTime = millis();
+    lastRawButtonState = rawState;
+  }
+
+  if ((millis() - lastDebounceTime) >= DEBOUNCE_TIME) {
+    if (rawState != stableButtonState) {
+      stableButtonState = rawState;
+      if (stableButtonState == LOW) {
+        onButtonPressed();
+      } else {
+        onButtonReleased();
+      }
+    }
+  }
+
+  if (buttonPressed && !sosAlreadyTriggered) {
+    if (millis() - buttonPressTime >= SOS_PRESS_TIME) {
+      startSOS();
+    }
+  }
+
+  if (pendingSinglePress &&
+      !secondPressCandidate &&
+      (long)(millis() - singlePressDeadline) >= 0) {
+    executeShortPress();
+  }
+
+  if (secondPressCandidate &&
+      buttonPressed &&
+      (millis() - buttonPressTime >= COMPASS_PRESS_TIME) &&
+      !sosAlreadyTriggered) {
+    if (pendingSinglePress) {
+      executeShortPress();
+    }
+    secondPressCandidate = false;
+  }
+}
+
+void setChargingSim(bool value) {
+  if (value == charging) return;
+  charging = value;
+  if (charging) {
+    compassEnabled = false;
+    pendingSinglePress = false;
+    secondPressCandidate = false;
+  }
+  updateSystemState();
+}
+
+void setCaneFallenSim(bool value) {
+  if (value == caneFallen) return;
+  caneFallen = value;
+  fallBeaconActive = value;
+  if (value) {
+    Serial.println("Simulacao: cana caída / sinalizador acustico ativo");
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  pinMode(BTN_CHARGING_PIN, INPUT_PULLUP);
+  pinMode(BTN_FALLEN_PIN, INPUT_PULLUP);
+
+  lastRawButtonState = digitalRead(BUTTON_PIN);
+  stableButtonState = lastRawButtonState;
+
+  Serial.println("StateManager (Tinkercad) iniciado.");
+  onStateChanged(currentState);
+}
+
+void loop() {
+  setChargingSim(digitalRead(BTN_CHARGING_PIN) == LOW);
+  setCaneFallenSim(digitalRead(BTN_FALLEN_PIN) == LOW);
+
+  updateButton();
+  updateSOS();
+  updateSystemState();
+}
