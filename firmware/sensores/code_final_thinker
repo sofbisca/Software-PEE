@@ -1,0 +1,484 @@
+const int STATE_BOOT          = 0;
+const int STATE_ACTIVE        = 1;
+const int STATE_COMPASS_LOCK  = 2;
+const int STATE_SLEEP         = 3;
+const int STATE_CHARGING      = 4;
+const int STATE_DROPPED       = 5;
+const int STATE_POSSIBLE_FALL = 6;
+const int STATE_SOS           = 7;
+
+const int ALERT_NONE     = 0;
+const int ALERT_LOW      = 1;
+const int ALERT_MEDIUM   = 2;
+const int ALERT_HIGH     = 3;
+const int ALERT_CRITICAL = 4;
+
+const int TURN_NONE  = 0;
+const int TURN_LEFT  = 1;
+const int TURN_RIGHT = 2;
+
+const int SYS_NONE          = 0;
+const int SYS_LOW_BATTERY   = 1;
+const int SYS_SENSOR_ERROR  = 2;
+const int SYS_SOS_COUNTDOWN = 3;
+
+// Pinos simulados no Arduino Uno (Tinkercad)
+const int POT_FRONT_PIN    = A0;
+const int POT_TOP_PIN      = A1;
+const int POT_BATT_PIN     = A2;
+
+const int BTN_MAIN_PIN     = 2;
+const int BTN_CHARGING_PIN = 3;
+const int BTN_FALL_PIN     = 4;
+
+const int LED_FRONT_PIN    = 5;
+const int LED_TOP_PIN      = 6;
+const int LED_LEFT_PIN     = 9;
+const int LED_RIGHT_PIN    = 10;
+
+const int MAX_DUTY               = 180;
+const float COMPASS_REDUCED_FACTOR = 0.25;
+const unsigned long PULSE_DURATION = 100;
+const unsigned long INTERLEAVE_TIME = 100;
+
+const float BATTERY_LOW_VOLTAGE = 3.30;
+const unsigned long CHARGING_DEBOUNCE_MS = 500;
+
+const unsigned long DEBOUNCE_TIME      = 40;
+const unsigned long DOUBLE_PRESS_TIME  = 350;
+const unsigned long COMPASS_PRESS_TIME = 1000;
+const unsigned long SOS_PRESS_TIME     = 3000;
+const unsigned long SOS_COUNTDOWN_TIME = 5000;
+const unsigned long IDLE_TIMEOUT_MS    = 30000;
+const unsigned long DROPPED_FALL_MS    = 45000;
+const unsigned long FALL_ANSWER_MS     = 30000;
+
+int state = STATE_BOOT;
+int previousState = STATE_ACTIVE;
+
+int frontAlert = ALERT_NONE;
+int topAlert   = ALERT_NONE;
+int turnDir    = TURN_NONE;
+int turnIntensity = 0;
+bool compassMode = false;
+
+float batteryVoltage = 4.0;
+bool charging = false;
+bool prevChgRaw = false;
+unsigned long tChgChange = 0;
+
+bool lastRawBtn = HIGH;
+bool stableBtn = HIGH;
+unsigned long tDebounce = 0;
+unsigned long tBtnPress = 0;
+bool btnPressed = false;
+bool sosAlreadyTriggered = false;
+bool pendingSinglePress = false;
+bool secondPressCandidate = false;
+unsigned long tSingleDeadline = 0;
+
+bool beaconActive = false;
+bool sosCountdownActive = false;
+unsigned long tSosCountdownStart = 0;
+int lastShownSec = -1;
+
+unsigned long tLastMotion = 0;
+unsigned long tDroppedSince = 0;
+unsigned long tFallPromptSince = 0;
+unsigned long tInterleave = 0;
+bool frontSlot = true;
+unsigned long tSysMsg = 0;
+int sysMsg = SYS_NONE;
+unsigned long tStatusPrint = 0;
+
+const char* stateName(int s) {
+  if (s == STATE_ACTIVE)        return "ACTIVE";
+  if (s == STATE_COMPASS_LOCK)  return "COMPASS_LOCK";
+  if (s == STATE_SLEEP)         return "SLEEP";
+  if (s == STATE_CHARGING)      return "CHARGING";
+  if (s == STATE_DROPPED)       return "DROPPED";
+  if (s == STATE_POSSIBLE_FALL) return "POSSIBLE_FALL";
+  if (s == STATE_SOS)           return "SOS";
+  return "BOOT";
+}
+
+void setState(int next) {
+  if (next == state) return;
+  state = next;
+  Serial.print("[ESTADO GLOBAL] -> ");
+  Serial.println(stateName(state));
+}
+
+int toDuty(int pct) {
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  return (pct * MAX_DUTY) / 100;
+}
+
+int pulsePeriod(int lvl) {
+  if (lvl == ALERT_LOW)    return 1000;
+  if (lvl == ALERT_MEDIUM) return 400;
+  if (lvl == ALERT_HIGH)   return 200;
+  return 0;
+}
+
+int alertIntensity(int lvl) {
+  if (lvl == ALERT_LOW)      return 45;
+  if (lvl == ALERT_MEDIUM)   return 60;
+  if (lvl == ALERT_HIGH)     return 80;
+  if (lvl == ALERT_CRITICAL) return 100;
+  return 0;
+}
+
+bool activePulse(int lvl, unsigned long now) {
+  if (lvl == ALERT_NONE) return false;
+  if (lvl == ALERT_CRITICAL) return true;
+  int p = pulsePeriod(lvl);
+  return (p > 0) && ((int)(now % p) < (int)PULSE_DURATION);
+}
+
+int classifyFront(int mm) {
+  if (mm > 2500) return ALERT_NONE;
+  if (mm > 1500) return ALERT_LOW;
+  if (mm > 800)  return ALERT_MEDIUM;
+  if (mm > 400)  return ALERT_HIGH;
+  return ALERT_CRITICAL;
+}
+
+int classifyTop(int mm) {
+  if (mm > 1500) return ALERT_NONE;
+  if (mm > 1000) return ALERT_LOW;
+  if (mm > 600)  return ALERT_MEDIUM;
+  if (mm > 300)  return ALERT_HIGH;
+  return ALERT_CRITICAL;
+}
+
+void updateInputs(unsigned long now) {
+  int fMm = (int)((analogRead(POT_FRONT_PIN) / 1023.0) * 4500.0);
+  int tMm = (int)((analogRead(POT_TOP_PIN) / 1023.0) * 4500.0);
+
+  frontAlert = classifyFront(fMm);
+  topAlert   = classifyTop(tMm);
+
+  batteryVoltage = 2.80 + (analogRead(POT_BATT_PIN) / 1023.0) * 1.50;
+
+  bool rawChg = (digitalRead(BTN_CHARGING_PIN) == LOW);
+  if (rawChg != prevChgRaw) {
+    prevChgRaw = rawChg;
+    tChgChange = now;
+  }
+  if ((now - tChgChange) >= CHARGING_DEBOUNCE_MS) {
+    charging = rawChg;
+  }
+
+  // Simula direcao do Compass Lock quando ativo (alterna esquerda/direita a cada 2.5s)
+  if (state == STATE_COMPASS_LOCK) {
+    bool rightPhase = ((now / 2500) % 2) == 1;
+    turnDir = rightPhase ? TURN_RIGHT : TURN_LEFT;
+    turnIntensity = 65;
+  } else {
+    turnDir = TURN_NONE;
+    turnIntensity = 0;
+  }
+}
+
+void startSosCountdown(unsigned long now) {
+  if (state == STATE_CHARGING) return;
+  if (!sosCountdownActive && state != STATE_SOS) {
+    previousState = (state == STATE_BOOT || state == STATE_SLEEP) ? STATE_ACTIVE : state;
+  }
+  sosCountdownActive = true;
+  tSosCountdownStart = now;
+  lastShownSec = -1;
+  Serial.println("[SOS] Contagem de 5s iniciada");
+}
+
+void cancelSos(unsigned long now) {
+  sosCountdownActive = false;
+  if (state == STATE_SOS) setState(previousState);
+  tLastMotion = now;
+  Serial.println("[SOS] Cancelado");
+}
+
+void onButtonDown(unsigned long now) {
+  tLastMotion = now;
+
+  if (state == STATE_SLEEP) {
+    setState(STATE_ACTIVE);
+    return;
+  }
+  if (state == STATE_POSSIBLE_FALL) {
+    beaconActive = false;
+    setState(STATE_DROPPED);
+    Serial.println("[FALL] User OK -> DROPPED");
+    return;
+  }
+  if (state == STATE_DROPPED && beaconActive) {
+    beaconActive = false;
+    Serial.println("[DROPPED] Beacon parado");
+    return;
+  }
+  if (sosCountdownActive) {
+    cancelSos(now);
+    return;
+  }
+  if (state == STATE_SOS) {
+    setState(previousState);
+    return;
+  }
+
+  btnPressed = true;
+  tBtnPress = now;
+  secondPressCandidate = pendingSinglePress;
+}
+
+void onButtonUp(unsigned long now) {
+  if (!btnPressed) return;
+  btnPressed = false;
+
+  if (sosAlreadyTriggered) {
+    sosAlreadyTriggered = false;
+    secondPressCandidate = false;
+    return;
+  }
+
+  unsigned long dur = now - tBtnPress;
+  if (dur >= COMPASS_PRESS_TIME) {
+    if (pendingSinglePress) {
+      pendingSinglePress = false;
+      Serial.print("[BTN] Curto -> Bateria: ");
+      Serial.print(batteryVoltage, 2);
+      Serial.println(" V");
+    }
+    secondPressCandidate = false;
+    if (state != STATE_CHARGING && state != STATE_SLEEP) {
+      compassMode = !compassMode;
+      Serial.println(compassMode ? "[COMPASS] ON" : "[COMPASS] OFF");
+    }
+    return;
+  }
+
+  if (secondPressCandidate) {
+    pendingSinglePress = false;
+    secondPressCandidate = false;
+    Serial.println("[BTN] Duplo -> Pedir descricao do ambiente");
+  } else {
+    pendingSinglePress = true;
+    tSingleDeadline = now + DOUBLE_PRESS_TIME;
+  }
+}
+
+void updateButton(unsigned long now) {
+  bool raw = digitalRead(BTN_MAIN_PIN);
+  if (raw != lastRawBtn) {
+    lastRawBtn = raw;
+    tDebounce = now;
+  }
+  if ((now - tDebounce) >= DEBOUNCE_TIME && raw != stableBtn) {
+    stableBtn = raw;
+    if (stableBtn == LOW) onButtonDown(now);
+    else onButtonUp(now);
+  }
+
+  if (btnPressed && !sosAlreadyTriggered && (now - tBtnPress >= SOS_PRESS_TIME)) {
+    sosAlreadyTriggered = true;
+    pendingSinglePress = false;
+    secondPressCandidate = false;
+    startSosCountdown(now);
+  }
+
+  if (pendingSinglePress && !secondPressCandidate && (long)(now - tSingleDeadline) >= 0) {
+    pendingSinglePress = false;
+    Serial.print("[BTN] Curto -> Bateria: ");
+    Serial.print(batteryVoltage, 2);
+    Serial.println(" V");
+  }
+}
+
+void updateStateMachine(unsigned long now) {
+  if (charging) {
+    if (state != STATE_CHARGING && state != STATE_SOS) {
+      previousState = (state == STATE_BOOT || state == STATE_SLEEP) ? STATE_ACTIVE : state;
+    }
+    compassMode = false;
+    sosCountdownActive = false;
+    setState(STATE_CHARGING);
+    return;
+  } else if (state == STATE_CHARGING) {
+    setState(previousState);
+  }
+
+  if (sosCountdownActive) {
+    unsigned long el = now - tSosCountdownStart;
+    if (el >= SOS_COUNTDOWN_TIME) {
+      sosCountdownActive = false;
+      setState(STATE_SOS);
+      Serial.println("[SOS] Disparado");
+    } else {
+      int rem = 5 - (int)(el / 1000);
+      if (rem != lastShownSec) {
+        lastShownSec = rem;
+        Serial.print("[SOS] Contagem: ");
+        Serial.println(rem);
+      }
+    }
+    return;
+  }
+
+  if (state == STATE_SOS) return;
+
+  bool fallPressed = (digitalRead(BTN_FALL_PIN) == LOW);
+  if ((state == STATE_ACTIVE || state == STATE_COMPASS_LOCK) && fallPressed) {
+    previousState = state;
+    compassMode = false;
+    beaconActive = true;
+    tDroppedSince = now;
+    setState(STATE_DROPPED);
+    Serial.println("[FALL] Queda simulada -> DROPPED");
+    return;
+  }
+
+  if (state == STATE_DROPPED) {
+    if (!fallPressed) {
+      beaconActive = false;
+      tLastMotion = now;
+      setState(previousState);
+      return;
+    }
+    if (now - tDroppedSince >= DROPPED_FALL_MS) {
+      tFallPromptSince = now;
+      setState(STATE_POSSIBLE_FALL);
+      Serial.println("[FALL] >45s -> POSSIBLE_FALL");
+      return;
+    }
+  } else if (state == STATE_POSSIBLE_FALL) {
+    if (!fallPressed) {
+      beaconActive = false;
+      tLastMotion = now;
+      setState(previousState);
+      return;
+    }
+    if (now - tFallPromptSince >= FALL_ANSWER_MS) {
+      previousState = STATE_ACTIVE;
+      setState(STATE_SOS);
+      Serial.println("[FALL] Sem resposta -> SOS");
+      return;
+    }
+  }
+
+  if (state == STATE_ACTIVE || state == STATE_COMPASS_LOCK) {
+    if (now - tLastMotion >= IDLE_TIMEOUT_MS) {
+      compassMode = false;
+      setState(STATE_SLEEP);
+      return;
+    }
+    setState(compassMode ? STATE_COMPASS_LOCK : STATE_ACTIVE);
+  } else if (state == STATE_BOOT) {
+    setState(STATE_ACTIVE);
+  }
+}
+
+void updateActuators(unsigned long now) {
+  if (state == STATE_CHARGING || state == STATE_SLEEP || state == STATE_BOOT) {
+    analogWrite(LED_FRONT_PIN, 0);
+    analogWrite(LED_TOP_PIN, 0);
+    analogWrite(LED_LEFT_PIN, 0);
+    analogWrite(LED_RIGHT_PIN, 0);
+    return;
+  }
+
+  int nextMsg = SYS_NONE;
+  if (sosCountdownActive) nextMsg = SYS_SOS_COUNTDOWN;
+  else if (!charging && batteryVoltage <= BATTERY_LOW_VOLTAGE) nextMsg = SYS_LOW_BATTERY;
+
+  if (nextMsg != sysMsg) {
+    sysMsg = nextMsg;
+    tSysMsg = now;
+  }
+
+  int dF = 0, dT = 0, dL = 0, dR = 0;
+  bool obsAllowed = (state == STATE_ACTIVE || state == STATE_COMPASS_LOCK);
+  bool fOn = obsAllowed && (frontAlert != ALERT_NONE);
+  bool tOn = obsAllowed && (topAlert != ALERT_NONE);
+
+  if (fOn || tOn) {
+    if (fOn && tOn) {
+      if (now - tInterleave >= INTERLEAVE_TIME) {
+        tInterleave = now;
+        frontSlot = !frontSlot;
+      }
+      if (frontSlot) {
+        if (activePulse(frontAlert, now)) dF = toDuty(alertIntensity(frontAlert));
+      } else {
+        if (activePulse(topAlert, now)) dT = toDuty(alertIntensity(topAlert));
+      }
+    } else if (fOn) {
+      if (activePulse(frontAlert, now)) dF = toDuty(alertIntensity(frontAlert));
+    } else {
+      if (activePulse(topAlert, now)) dT = toDuty(alertIntensity(topAlert));
+    }
+
+    if (state == STATE_COMPASS_LOCK) {
+      int red = (int)(turnIntensity * COMPASS_REDUCED_FACTOR);
+      if (turnDir == TURN_LEFT)  dL = toDuty(red);
+      if (turnDir == TURN_RIGHT) dR = toDuty(red);
+    }
+  } else if (sysMsg != SYS_NONE) {
+    unsigned long el = now - tSysMsg;
+    bool p = false;
+    if (sysMsg == SYS_SOS_COUNTDOWN) p = (el % 300 < 150);
+    else if (sysMsg == SYS_LOW_BATTERY) p = (el % 2000 < 500);
+    int sd = p ? toDuty(75) : 0;
+    dF = dT = dL = dR = sd;
+  } else if (state == STATE_COMPASS_LOCK) {
+    if (turnDir == TURN_LEFT)  dL = toDuty(turnIntensity);
+    if (turnDir == TURN_RIGHT) dR = toDuty(turnIntensity);
+  }
+
+  analogWrite(LED_FRONT_PIN, dF);
+  analogWrite(LED_TOP_PIN, dT);
+  analogWrite(LED_LEFT_PIN, dL);
+  analogWrite(LED_RIGHT_PIN, dR);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(BTN_MAIN_PIN, INPUT_PULLUP);
+  pinMode(BTN_CHARGING_PIN, INPUT_PULLUP);
+  pinMode(BTN_FALL_PIN, INPUT_PULLUP);
+
+  pinMode(LED_FRONT_PIN, OUTPUT);
+  pinMode(LED_TOP_PIN, OUTPUT);
+  pinMode(LED_LEFT_PIN, OUTPUT);
+  pinMode(LED_RIGHT_PIN, OUTPUT);
+
+  unsigned long now = millis();
+  lastRawBtn = digitalRead(BTN_MAIN_PIN);
+  stableBtn = lastRawBtn;
+  prevChgRaw = (digitalRead(BTN_CHARGING_PIN) == LOW);
+  charging = prevChgRaw;
+  tLastMotion = now;
+
+  Serial.println("CODIGO GLOBAL (TINKERCAD) iniciado.");
+  setState(STATE_ACTIVE);
+}
+
+void loop() {
+  unsigned long now = millis();
+  updateInputs(now);
+  updateButton(now);
+  updateStateMachine(now);
+  updateActuators(now);
+
+  if (now - tStatusPrint >= 2000) {
+    tStatusPrint = now;
+    Serial.print("Estado: ");
+    Serial.print(stateName(state));
+    Serial.print(" | Vbat: ");
+    Serial.print(batteryVoltage, 2);
+    Serial.print("V | Alerta F/T: ");
+    Serial.print(frontAlert);
+    Serial.print("/");
+    Serial.println(topAlert);
+  }
+}
