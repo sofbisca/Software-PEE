@@ -61,8 +61,7 @@ Alternativa, se o passo 3.2 der problemas: PlatformIO com
 
 ### 3.2 Montar o projeto
 
-1. Copiar `Software-PEE/Firmware/sensores/código final.txt` para
-   `firmware/cana_final/main/main.cpp` (substitui o placeholder).
+1. ~~Copiar `código final` para `cana_final/main/main.cpp`~~ **Feito (15/12)**: o `main.cpp` já tem o código do Bernardo com todas as alterações desta secção 3.3 e as correções da secção 4.
 2. Bibliotecas Adafruit (instaladas no Arduino IDE → Library Manager →
    "Adafruit BNO08x", que traz também "Adafruit BusIO"):
    - copiar **o conteúdo** de `Documentos/Arduino/libraries/Adafruit_BNO08x`
@@ -303,22 +302,27 @@ e sem carregador: `rumo_ble_shutdown();`, desligar motores, sensores
 
 Encontradas ao ler o `código final.txt` (12/12) contra o D2.a / D3.a:
 
-| # | Problema | Onde | Gravidade |
-|---|---|---|---|
-| 1 | `CHARGING_PIN` é 38, o relatório diz GPIO21 (divisor 100k/150k) | secção 1 | **Alta** – a deteção de carga não funciona na placa real |
-| 2 | O interruptor da alimentação dos sensores (GPIO14, P-MOSFET) nunca é ligado → sensores sem alimentação; também não é desligado em SLEEP/CHARGING | `setup()` | **Alta** |
-| 3 | Não há gesto de emparelhamento (10 s com carregador) | `updateButton` | **Alta** para o BLE (snippet acima) |
-| 4 | Pressão curta/dupla só fazem `Serial.print` (não pedem bateria/descrição à app) | `onShortPress`, `onDoublePress` | Média (snippet acima) |
-| 5 | A sirene toca sempre em SOS; deve tocar só sem ligação, por comando da app ou por escalamento | `ActuatorModule::update` | Média (snippet acima) |
-| 6 | POSSIBLE FALL não tem o aviso local "Está bem?" (vibração + bips durante 30 s) | `selectState` | Média |
-| 7 | Não há padrão de "ligação perdida" (3 impulsos longos) | `ActuatorModule` | Média (snippet acima) |
-| 8 | Bateria só em volts (3,30 V); não há percentagem; o corte a 3,0 V não está implementado; SLEEP não reduz consumo | `PowerModule` | Média |
-| 9 | `IDLE_TIMEOUT_MS` = 30 s (relatório: 300 s); limites de distância fixos (deviam vir da configuração) | constantes, `classify` | Baixa (snippet acima) |
-| 10 | Compass Lock sem limite de 3 min (FR-C05) | `selectState` | Média |
-| 11 | Usa o vetor de rotação absoluto (com magnetómetro); a Tabela 3.2 do D3.a diz *game rotation vector* | `ImuModule` | Baixa – alinhar código **ou** relatório |
-| 12 | Perturbação magnética desliga o Compass Lock de vez (devia suspender e retomar) | `selectState` | Baixa |
-| 13 | Duty dos motores não compensa a tensão da bateria (D = 3 V / VBAT) | `toDuty` | Baixa |
-| 14 | Em CHARGING o BNO085 não passa a baixo consumo | `ImuModule` | Baixa |
-| 15 | Tudo num único `loop()`; o relatório descreve tarefas FreeRTOS | arquitetura | Baixa para já (funciona; o BLE já corre na sua tarefa) |
+| # | Problema | Onde | Gravidade | Estado |
+|---|---|---|---|---|
+| 1 | `CHARGING_PIN` é 38, o relatório diz GPIO21 (divisor 100k/150k) | secção 1 | **Alta** – a deteção de carga não funciona na placa real | Corrigido |
+| 2 | O interruptor da alimentação dos sensores (GPIO14, P-MOSFET) nunca é ligado → sensores sem alimentação; também não é desligado em SLEEP/CHARGING | `setup()` | **Alta** | Corrigido |
+| 3 | Não há gesto de emparelhamento (10 s com carregador) | `updateButton` | **Alta** para o BLE (snippet acima) | Corrigido |
+| 4 | Pressão curta/dupla só fazem `Serial.print` (não pedem bateria/descrição à app) | `onShortPress`, `onDoublePress` | Média (snippet acima) | Corrigido |
+| 5 | A sirene toca sempre em SOS; deve tocar só sem ligação, por comando da app ou por escalamento | `ActuatorModule::update` | Média (snippet acima) | Corrigido |
+| 6 | POSSIBLE FALL não tem o aviso local "Está bem?" (vibração + bips durante 30 s) | `selectState` | Média | Corrigido |
+| 7 | Não há padrão de "ligação perdida" (3 impulsos longos) | `ActuatorModule` | Média (snippet acima) | Corrigido |
+| 8 | Bateria só em volts (3,30 V); não há percentagem; o corte a 3,0 V não está implementado; SLEEP não reduz consumo | `PowerModule` | Média | Corrigido |
+| 9 | `IDLE_TIMEOUT_MS` = 30 s (relatório: 300 s); limites de distância fixos (deviam vir da configuração) | constantes, `classify` | Baixa (snippet acima) | Corrigido |
+| 10 | Compass Lock sem limite de 3 min (FR-C05) | `selectState` | Média | Corrigido |
+| 11 | Usa o vetor de rotação absoluto (com magnetómetro); a Tabela 3.2 do D3.a diz *game rotation vector* | `ImuModule` | Baixa – alinhar código **ou** relatório | Corrigido |
+| 12 | Perturbação magnética desliga o Compass Lock de vez (devia suspender e retomar) | `selectState` | Baixa | Corrigido |
+| 13 | Duty dos motores não compensa a tensão da bateria (D = 3 V / VBAT) | `toDuty` | Baixa | Corrigido |
+| 14 | Em CHARGING o BNO085 não passa a baixo consumo | `ImuModule` | Baixa | Corrigido |
+| 15 | Tudo num único `loop()`; o relatório descreve tarefas FreeRTOS | arquitetura | Baixa para já (funciona; o BLE já corre na sua tarefa) | Mantido (funciona; o BLE corre na sua tarefa) |
+| 16 | Os pinos de modo dos A02YYUW (IO18, IO16) eram TX das UART: em repouso ficam a HIGH e escolhem a saída processada (mais lenta), não a de tempo real | `setup()` | Média – latência | Corrigido |
+| 17 | A pressão curta depois de um toque longo passava 0 V (`onShortPress(0.0f)`) | `onButtonUp` | Baixa | Corrigido |
+| 18 | `setCompassEnabled()` era chamado em todos os ciclos e repunha o heading de referência, por isso o Compass Lock nunca corrigia | `StateManager::update` | **Alta** para o FR-C05 | Corrigido |
+
+As correções estão em `cana_final/main/main.cpp` (15/12/2026), marcadas no código com `[FIX n]`. Os pontos 1, 2 e 16 também foram corrigidos nos códigos de teste individuais (`sensores/code_power_manager`, `sensores/code_deteçao_obstaculos`, `sensores/como_testar`). O que está marcado com **CHECK** no código tem de ser confirmado na bancada.
 
 Os pontos 1–3 têm de estar resolvidos antes de testar a cana completa.
