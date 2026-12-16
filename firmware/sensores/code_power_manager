@@ -6,7 +6,7 @@
 // =====================================================
 
 #define BATTERY_PIN 1
-#define CHARGING_PIN 38
+#define CHARGING_PIN 21   // era 38: na DevKitC-1 v1.1 o GPIO38 é o LED RGB; esquema v11: GPIO21, divisor 100k/150k
 
 // Divisor resistivo da bateria:
 // 100k + 100k -> tensao ADC = VBAT / 2
