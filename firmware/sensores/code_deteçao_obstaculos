@@ -9,13 +9,16 @@
 
 // ---------------- PINOS ----------------
 
-// Sensor frontal - UART1
+// Sensor frontal - UART1 (só RX)
 #define FRONT_RX 17
-#define FRONT_TX 18
+#define FRONT_MODE 18   // RX do sensor = pino de modo: LOW = saída em tempo real (não é TX da UART)
 
-// Sensor superior - UART2
+// Sensor superior - UART2 (só RX)
 #define TOP_RX 15
-#define TOP_TX 16
+#define TOP_MODE 16     // idem
+
+// Alimentação dos sensores (P-MOSFET Q6 do esquema v11): LOW = ligado
+#define SENSOR_PWR_EN 14
 
 // Comunicacao USB/Serial para debug
 #define DEBUG_BAUD 115200
@@ -432,20 +435,28 @@ void setup() {
 
   Serial.begin(DEBUG_BAUD);
 
-  // UART1 - sensor frontal
+  // Liga a alimentação dos sensores e põe os dois em modo de tempo real
+  pinMode(SENSOR_PWR_EN, OUTPUT);
+  digitalWrite(SENSOR_PWR_EN, LOW);
+  pinMode(FRONT_MODE, OUTPUT);
+  digitalWrite(FRONT_MODE, LOW);
+  pinMode(TOP_MODE, OUTPUT);
+  digitalWrite(TOP_MODE, LOW);
+
+  // UART1 - sensor frontal (sem TX)
   SensorFront.begin(
     SENSOR_BAUD,
     SERIAL_8N1,
     FRONT_RX,
-    FRONT_TX
+    -1
   );
 
-  // UART2 - sensor superior
+  // UART2 - sensor superior (sem TX)
   SensorTop.begin(
     SENSOR_BAUD,
     SERIAL_8N1,
     TOP_RX,
-    TOP_TX
+    -1
   );
 
   frontParser.begin();
