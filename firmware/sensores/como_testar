@@ -6,10 +6,10 @@ o	Como testar: faz um toque rápido (verifica Pedido: nivel da bateria), dois to
 (inicia contagem SOS de 5 s; carrega outra vez antes de acabar para testar Contagem SOS cancelada, ou deixa esgotar para ver SOS enviado).
 Podes também chamar setCaneFallen(true) num teste rápido e carregar no botão para confirmar Parar sinalizador acustico da cana. 
 •	code_power_manager.txt
-o	Ligação: tensão da bateria no GPIO1 (ADC1, divisor 100 kΩ / 100 kΩ) e deteção de 5 V no GPIO38 (divisor 100 kΩ / 200 kΩ). 
+o	Ligação: tensão da bateria no GPIO1 (ADC1, divisor 100 kΩ / 100 kΩ) e deteção de 5 V no GPIO21 (divisor 100 kΩ / 150 kΩ a partir do VIN; o GPIO38 é o LED RGB da DevKitC-1 v1.1). 
 o	Como testar: varia a tensão na entrada de bateria (com fonte de laboratório ou célula em descarga) e observa a cada 2 s no Serial a tensão
 lida, a percentagem e a mudança de estado (NORMAL, BATERIA FRACA em <= 3,30 V, BATERIA CRITICA em <= 3,10 V, DESLIGAMENTO NECESSARIO em <= 3,00 V).
-Aplica sinal HIGH (~3,33 V após divisor) no GPIO38 durante > 500 ms para confirmar A CARREGAR com prioridade sobre os restantes estados. 
+Aplica sinal HIGH (~3 V após divisor) no GPIO21 durante > 500 ms para confirmar A CARREGAR com prioridade sobre os restantes estados. 
 •	code_haptic_manager.txt
 o	Ligação: motores nos pinos GPIO4 (frontal), GPIO5 (superior), GPIO6 (esquerdo) e GPIO7 (direito) através dos MOSFETs/drivers. 
 o	Como testar: como o loop() deste ficheiro deixa os alertas a NONE por omissão, chama no código de teste haptic.setObstacleAlerts(...), 
